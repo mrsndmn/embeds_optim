@@ -1,0 +1,11 @@
+ruff
+black
+pytest
+flake8
+pre-commit
+evaluate
+sacrebleu
+rouge-score
+datasets
+accelerate
+liger-kernel

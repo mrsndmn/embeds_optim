@@ -1,0 +1,11 @@
+---
+description: Project overview
+globs:
+alwaysApply: true
+---
+
+This project is based on the [transformers](https://github.com/huggingface/transformers) library of version 5.1.0
+
+## Goals
+
+<!-- TODO -->

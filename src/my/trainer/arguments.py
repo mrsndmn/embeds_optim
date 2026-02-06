@@ -1,0 +1,63 @@
+from dataclasses import dataclass, field
+from typing import Optional
+from transformers import TrainingArguments
+
+
+AVAILABLE_OPTIMIZED_PARAMS = [
+    "full",
+    "lora",
+    "embeddings",
+    "lm_head",
+]
+
+@dataclass
+class MyTrainingArguments(TrainingArguments):
+
+    output_dir: str = field(default="")
+
+    # Override default values from TrainingArguments
+    ddp_find_unused_parameters: bool = field(default=False)
+    load_best_model_at_end: bool = field(default=False)
+    remove_unused_columns: bool = field(default=False)
+
+    per_device_train_batch_size: int = field(default=1)
+    gradient_accumulation_steps: int = field(default=32)
+    per_device_eval_batch_size: int = field(default=1)
+    num_train_epochs: int = field(default=1)
+
+    learning_rate: float = field(default=3e-4)
+    max_grad_norm: float = field(default=1.0)
+    warmup_steps: int = field(default=1000)
+    lr_scheduler_type: str = field(default="constant_with_warmup")
+    optim: str = field(default="adamw_torch_fused")
+    weight_decay: float = field(default=0.01)
+
+    average_tokens_across_devices: bool = field(default=True)
+    eval_strategy: str = field(default="no")
+
+    save_strategy: str = field(default="steps")
+    save_steps: int = field(default=1000)
+    save_total_limit: int | None = field(default=10)
+    save_only_model: bool = field(default=False)
+    push_to_hub: bool = field(default=False)
+
+    bf16: bool = field(default=False) # we dont need mixed precision due to all training is usually in bf16
+    torch_compile: bool = field(default=True)
+
+    report_to: str = field(default="tensorboard")  # clearml | wandb | none | tensorboard
+    logging_steps: int = field(default=100)
+    dataloader_drop_last: bool = field(default=True)
+    dataloader_num_workers: int = field(default=16)
+    # dataloader_prefetch_factor: Optional[int] = field(default=8)
+
+    # Project-specific arguments
+
+    # DataLoading
+    dataset: str = field(default="fineweb_edu")  # fineweb_edu is only supported dataset for now
+    limit_dataset_shards: int = field(default=1)
+    offset_dataset_shards: int = field(default=0)
+    max_sequence_length: int = field(default=4096)
+
+    # Model
+    model_checkpoint: str = field(default="")
+    optimized_params: str = field(default="full") # see AVAILABLE_OPTIMIZED_PARAMS

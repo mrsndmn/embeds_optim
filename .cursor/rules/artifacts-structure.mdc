@@ -1,0 +1,25 @@
+---
+description: Experiments artifacts structure
+globs:
+alwaysApply: true
+---
+
+# Artifacts structure
+
+## Here is the artifacts structure:
+
+```
+artifacts/
+    experiments/
+        <experiment_name>/
+            checkpoint-<train_step>/
+                evaluation/
+                    <benchmark_name>.json
+                    <other_benchmark_name>.json
+
+```
+
+## Example:
+
+* artifacts/experiments/<experiment_name>/checkpoint-<train_step> - model checkpoint for corresponding train step
+* artifacts/experiments/<experiment_name>/checkpoint-<train_step>/evaluation/<benchmark_name>.json - evaluation results for the benchmark
