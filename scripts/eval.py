@@ -91,16 +91,16 @@ def main() -> None:
         hf_model = AutoModelForCausalLM.from_pretrained(str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16)
 
         for benchmark in benchmark_group:
-            evaluation_tracker = NoopEvaluationTracker()
-            pipeline_params = PipelineParameters(launcher_type=ParallelismManager.NONE)
-            config = TransformersModelConfig(model_name=str(model_checkpoint))
-            model = TransformersModel.from_model(hf_model, config)
-
             out_name = _benchmark_to_filename(benchmark)
             out_path = evaluation_dir / f"{out_name}.json"
             if out_path.exists() and not force:
                 print(f"Skipped (exists): {out_path}")
                 continue
+
+            evaluation_tracker = NoopEvaluationTracker()
+            pipeline_params = PipelineParameters(launcher_type=ParallelismManager.NONE)
+            config = TransformersModelConfig(model_name=str(model_checkpoint))
+            model = TransformersModel.from_model(hf_model, config)
 
             pipeline = Pipeline(
                 model=model,
@@ -117,6 +117,7 @@ def main() -> None:
 
             print(f"Saved: {out_path}")
 
+        del hf_model
 
 if __name__ == "__main__":
     main()
