@@ -45,7 +45,7 @@ class MyTrainingArguments(TrainingArguments):
     torch_compile: bool = field(default=True)
 
     report_to: str = field(default="tensorboard")  # clearml | wandb | none | tensorboard
-    logging_steps: int = field(default=100)
+    logging_steps: int = field(default=1)
     dataloader_drop_last: bool = field(default=True)
     dataloader_num_workers: int = field(default=16)
     # dataloader_prefetch_factor: Optional[int] = field(default=8)

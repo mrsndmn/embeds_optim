@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import sys
 import os
 from itertools import product
 from typing import List, Optional
@@ -13,23 +14,16 @@ def build_args() -> argparse.Namespace:
 
     # General execution/runtime configuration
     parser.add_argument(
-        "--python_path",
-        # default="/workspace-SR004.nfs2/d.tarasov/envs/compression_horizon/bin/python",
-        required=True,
-        help="Absolute path to the Python interpreter inside the target environment.",
-    )
-    parser.add_argument(
         "--profile",
         default="default",
         help="Profile name for training_job_api_from_profile.",
     )
+    parser.add_argument(
+        "--base_image",
+        default="cr.ai.cloud.ru/aicloud-base-images/py3.12-torch2.7.0:0.0.41",
+    )
 
     # Job description
-    parser.add_argument(
-        "--experiment_slug",
-        required=True,
-        help="Project slug: jobs description will start with this slug. Must be short not more 4 symbols.",
-    )
     parser.add_argument(
         "--author_name",
         default="ARKHIP (d.tarasov)",
@@ -60,7 +54,13 @@ if __name__ == "__main__":
     args = build_args()
 
     workdir = os.getcwd()
-    python_path = args.python_path
+    workdir = workdir.replace('/mnt/virtual_ai0001053-00054_SR004-nfs2/', '/workspace-SR004.nfs2/')
+
+    python_path = sys.executable
+    env_prefix = python_path.removesuffix("/python").replace('/home/jovyan/.mlspace/envs/', '/workspace-SR004.nfs2/d.tarasov/envs/')
+    print(f"env_prefix={env_prefix}")
+    print(f"workdir={workdir}")
+
 
     client, extra_options = training_job_api_from_profile(args.profile)
 
@@ -72,30 +72,56 @@ if __name__ == "__main__":
     in_progress_jobs = get_in_progress_jobs()
     in_progress_job_descs = {job.get("job_desc", "") for job in in_progress_jobs}
 
-    hybrid_alpha_values = parse_hybrid_alpha_list(args.hybrid_alphas)
-
     jobs_planned = 0
     jobs_launched = 0
     jobs_dry = 0
 
-    for (
-        model_checkpoint,
-    ) in product(
-        model_checkpoints,
-    ):
-        jobs_planned += 1
-        # Build arguments-only string (exactly what the script receives) for hashing
-        args_parts = [
-            f"--dtype {args.dtype}",
-            f"--random_seed {random_seed}",
-        ]
+    experiment_slug = "MyLLM"
+    experiment_group = "fineweb_finetune"
+    model_checkpoints = [
+        "unsloth/Llama-3.2-1B",
+        "unsloth/Llama-3.2-3B",
+    ]
 
+    experiment_configs = []
+
+    num_gpus = 4
+    total_batch_size = 4
+    per_device_train_batch_size = 1
+    gradient_accumulation_steps = total_batch_size // (per_device_train_batch_size * num_gpus)
+
+    for model_checkpoint in model_checkpoints:
+
+        # Build arguments-only string (exactly what the script receives) for hashing
+        model_checkpoint_for_output_dir = model_checkpoint.split("/")[-1]
+        args_parts = [
+                f"--model_checkpoint {model_checkpoint} --limit_dataset_items 32 --gradient_accumulation_steps {gradient_accumulation_steps}",
+        ]
         args_for_hash = " ".join(args_parts).strip()
-        cmd_hash8 = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
-        output_dir = os.path.join("artifacts/experiments", f"{prefix}_{cmd_hash8}")
+        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+        output_dir = os.path.join(f"artifacts/experiments_in_progress/{experiment_group}", f"{model_checkpoint_for_output_dir}_{cmd_hash}")
+
+        experiment_configs.append({
+            "args": args_for_hash,
+            "output_dir": output_dir,
+            "description": f"{model_checkpoint}",
+            "cmd_hash": cmd_hash,
+            "instance_type": f"a100.{num_gpus}gpu",
+        })
+
+
+    for experiment_config in experiment_configs:
+        jobs_planned += 1
+
+        training_args = experiment_config["args"]
+        output_dir = experiment_config["output_dir"]
+        description = experiment_config["description"]
+        instance_type = experiment_config["instance_type"]
+        cmd_hash = experiment_config["cmd_hash"]
 
         # If the directory already exists, treat as duplicate and skip
-        if os.path.isdir(output_dir) and not args.force:
+        finished_output_dir = output_dir.replace("/experiments_in_progress/", "/experiments/")
+        if os.path.isdir(finished_output_dir) and not args.force:
             print(f"\033[33mSkipping: matching experiment already exists at:\033[0m {output_dir}")
             continue
         elif os.path.isdir(output_dir) and args.force:
@@ -103,12 +129,12 @@ if __name__ == "__main__":
 
         # Compose full command with explicit output_dir
         base_cmd = (
-            f"cd {workdir} && {python_path} scripts/activation_distillation.py {args_for_hash} --output_dir {output_dir} "
+            f"cd {workdir} && ./scripts/jobs/prepare_multinode_accelerate.sh scripts/train.py {training_args} --output_dir {output_dir} --logging_dir {output_dir}/logs "
         )
 
         job_desc = (
-            f"CH: {cmd_hash8} init={embedding_init_method} "
-            f"#{author_name} #rnd #multimodal #notify_completed {telegram_nick}"
+            f"[{experiment_slug}]: {description} {cmd_hash} "
+            f"#{author_name} #rnd #multimodal #notify_completed @{telegram_nick}"
         )
 
         # Check if job with same description already exists in queue
@@ -122,14 +148,16 @@ if __name__ == "__main__":
             "env_variables": {
                 "PYTHONPATH": "./src",
                 "HF_HOME": "/workspace-SR004.nfs2/.cache/huggingface",
+                "ENV_PREFIX": env_prefix,
+                "WORKDIR": workdir,
             },
-            "instance_type": args.instance_type,
+            "instance_type": instance_type,
             "region": extra_options["region"],
             "type": "binary_exp",
             "shm_size_class": "medium",
             "base_image": args.base_image,
-            "n_workers": args.n_workers,
-            "processes_per_worker": args.processes_per_worker,
+            "n_workers": 1,
+            "processes_per_worker": 1,
         }
 
         print(f"\033[32m Would launch with description:\033[0m {job_desc}")
@@ -140,7 +168,6 @@ if __name__ == "__main__":
 
         result = client.run_job(payload=payload)
         jobs_launched += 1
-        print(embedding_init_method, random_seed, max_sequence_length, result)
 
     if args.dry:
         print(f"[DRY] Total jobs planned: {jobs_planned}")
