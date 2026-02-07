@@ -7,12 +7,15 @@ import numbers
 import sys
 import tempfile
 from pathlib import Path
+import torch
 
 from transformers import AutoModelForCausalLM
 
 from lighteval.logging.evaluation_tracker import EvaluationTracker
 from lighteval.models.transformers.transformers_model import TransformersModel, TransformersModelConfig
 from lighteval.pipeline import ParallelismManager, Pipeline, PipelineParameters
+
+from my.constants import ALL_BENCHMARKS
 
 class NoopEvaluationTracker(EvaluationTracker):
     def __init__(self, *args, **kwargs):
@@ -52,6 +55,7 @@ def _check_checkpoint(path: Path) -> Path:
     return resolved
 
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Evaluate one or more model checkpoints on one or more LightEval benchmarks.",
@@ -64,16 +68,10 @@ def main() -> None:
         help="Local path(s) to model checkpoint directory (must exist).",
     )
     parser.add_argument(
-        "--benchmarks",
-        nargs="+",
+        "--benchmark_group",
         required=True,
-        help="Benchmark name(s), e.g. arc:easy, gsm8k.",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=Path("./results"),
-        help="Base output dir for EvaluationTracker (default: ./results).",
+        choices=BENCHMARK_GROUPS.keys(),
+        help="Benchmark group:" + ", ".join(BENCHMARK_GROUPS.keys()),
     )
     parser.add_argument(
         "--force",
@@ -81,8 +79,10 @@ def main() -> None:
         help="Re-run evaluation even if result file already exists.",
     )
     args = parser.parse_args()
-
     model_paths = [_check_checkpoint(p) for p in args.model]
+    benchmark_group = BENCHMARK_GROUPS[args.benchmark_group]
+    force = args.force
+
 
     for model_checkpoint in model_paths:
         evaluation_dir = model_checkpoint / "evaluation"
@@ -91,14 +91,15 @@ def main() -> None:
         evaluation_tracker = NoopEvaluationTracker()
         pipeline_params = PipelineParameters(launcher_type=ParallelismManager.NONE)
 
-        model = AutoModelForCausalLM.from_pretrained(str(model_checkpoint), device_map="auto")
+        model = AutoModelForCausalLM.from_pretrained(str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16)
         config = TransformersModelConfig(model_name=str(model_checkpoint))
         model = TransformersModel.from_model(model, config)
 
-        for benchmark in args.benchmarks:
+
+        for benchmark in benchmark_group:
             out_name = _benchmark_to_filename(benchmark)
             out_path = evaluation_dir / f"{out_name}.json"
-            if out_path.exists() and not args.force:
+            if out_path.exists() and not force:
                 print(f"Skipped (exists): {out_path}")
                 continue
 
