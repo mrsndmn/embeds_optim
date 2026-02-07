@@ -55,21 +55,29 @@ def _check_checkpoint(path: Path) -> Path:
     return resolved
 
 
+def _discover_checkpoints(root: Path) -> list[Path]:
+    """Traverse directory tree under root and collect all checkpoint dirs (checkpoint-* with config.json)."""
+    checkpoints = []
+    if not root.is_dir():
+        return checkpoints
+    for path in root.rglob("checkpoint-*"):
+        if path.is_dir() and (path / "config.json").exists():
+            checkpoints.append(path.resolve())
+    return sorted(checkpoints)
+
 
 def main() -> None:
+
+    import ssl
+    ssl._create_default_https_context = ssl._create_unverified_context
+
     parser = argparse.ArgumentParser(
         description="Evaluate one or more model checkpoints on one or more LightEval benchmarks.",
     )
-    parser.add_argument(
-        "--model",
-        nargs="+",
-        required=True,
-        type=Path,
-        help="Local path(s) to model checkpoint directory (must exist).",
-    )
+
     parser.add_argument(
         "--benchmark_group",
-        required=True,
+        default="all",
         choices=BENCHMARK_GROUPS.keys(),
         help="Benchmark group:" + ", ".join(BENCHMARK_GROUPS.keys()),
     )
@@ -78,11 +86,58 @@ def main() -> None:
         action="store_true",
         help="Re-run evaluation even if result file already exists.",
     )
+    parser.add_argument(
+        "--in-progress",
+        action="store_true",
+        help="Evaluate in-progress job checkpoints (artifacts/experiments_in_progress/).",
+    )
+    parser.add_argument(
+        "--dry",
+        action="store_true",
+        help="Print checkpoints and benchmarks to be evaluated and counts only; do not run evaluation.",
+    )
     args = parser.parse_args()
-    model_paths = [_check_checkpoint(p) for p in args.model]
     benchmark_group = BENCHMARK_GROUPS[args.benchmark_group]
     force = args.force
 
+    if args.in_progress:
+        artifacts_root = Path("artifacts/experiments_in_progress").resolve()
+    else:
+        artifacts_root = Path("artifacts/experiments").resolve()
+
+    model_paths = _discover_checkpoints(artifacts_root)
+    if not model_paths:
+        print(f"No checkpoints found under {artifacts_root}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.dry:
+        print("Checkpoints:")
+        for p in model_paths:
+            print(f"  {p}")
+        print("\nBenchmarks:")
+        for b in benchmark_group:
+            print(f"  {b}")
+        to_run = 0
+        to_skip = 0
+        for model_checkpoint in model_paths:
+            evaluation_dir = model_checkpoint / "evaluation"
+            for benchmark in benchmark_group:
+                out_name = _benchmark_to_filename(benchmark)
+                out_path = evaluation_dir / f"{out_name}.json"
+                if out_path.exists() and not force:
+                    to_skip += 1
+                else:
+                    to_run += 1
+        total = len(model_paths) * len(benchmark_group)
+        print(f"\nStatistics:")
+        print(f"  checkpoints: {len(model_paths)}")
+        print(f"  benchmarks: {len(benchmark_group)}")
+        print(f"  total (checkpoint, benchmark) pairs: {total}")
+        print(f"  would run: {to_run}")
+        print(f"  would skip (exists, use --force to re-run): {to_skip}")
+        return
+
+    print(f"Found {len(model_paths)} checkpoint(s)")
 
     for model_checkpoint in model_paths:
         evaluation_dir = model_checkpoint / "evaluation"

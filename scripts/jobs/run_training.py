@@ -49,6 +49,44 @@ def build_args() -> argparse.Namespace:
 
     return parser.parse_args()
 
+def finetune_experiments():
+
+    experiment_configs = []
+
+    experiment_slug = "MyLLM"
+    experiment_group = "fineweb_finetune"
+    model_checkpoints = [
+        "unsloth/Llama-3.2-1B",
+        "unsloth/Llama-3.2-3B",
+    ]
+
+    num_gpus = 4
+    total_batch_size = 4
+    per_device_train_batch_size = 1
+    gradient_accumulation_steps = total_batch_size // (per_device_train_batch_size * num_gpus)
+
+    for model_checkpoint in model_checkpoints:
+
+        # Build arguments-only string (exactly what the script receives) for hashing
+        model_checkpoint_for_output_dir = model_checkpoint.split("/")[-1]
+        args_parts = [
+                f"--model_checkpoint {model_checkpoint} --limit_dataset_items 16 --gradient_accumulation_steps {gradient_accumulation_steps}",
+        ]
+        args_for_hash = " ".join(args_parts).strip()
+        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+        output_dir = os.path.join(f"artifacts/experiments_in_progress/{experiment_group}", f"{model_checkpoint_for_output_dir}_{cmd_hash}")
+
+        experiment_configs.append({
+            "args": args_for_hash,
+            "output_dir": output_dir,
+            "description": f"{model_checkpoint}",
+            "cmd_hash": cmd_hash,
+            "instance_type": f"a100.{num_gpus}gpu",
+            "experiment_slug": experiment_slug,
+        })
+
+    return experiment_configs
+
 
 if __name__ == "__main__":
     args = build_args()
@@ -76,38 +114,9 @@ if __name__ == "__main__":
     jobs_launched = 0
     jobs_dry = 0
 
-    experiment_slug = "MyLLM"
-    experiment_group = "fineweb_finetune"
-    model_checkpoints = [
-        "unsloth/Llama-3.2-1B",
-        "unsloth/Llama-3.2-3B",
+    experiment_configs = [
+        finetune_experiments(),
     ]
-
-    experiment_configs = []
-
-    num_gpus = 4
-    total_batch_size = 4
-    per_device_train_batch_size = 1
-    gradient_accumulation_steps = total_batch_size // (per_device_train_batch_size * num_gpus)
-
-    for model_checkpoint in model_checkpoints:
-
-        # Build arguments-only string (exactly what the script receives) for hashing
-        model_checkpoint_for_output_dir = model_checkpoint.split("/")[-1]
-        args_parts = [
-                f"--model_checkpoint {model_checkpoint} --limit_dataset_items 32 --gradient_accumulation_steps {gradient_accumulation_steps}",
-        ]
-        args_for_hash = " ".join(args_parts).strip()
-        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
-        output_dir = os.path.join(f"artifacts/experiments_in_progress/{experiment_group}", f"{model_checkpoint_for_output_dir}_{cmd_hash}")
-
-        experiment_configs.append({
-            "args": args_for_hash,
-            "output_dir": output_dir,
-            "description": f"{model_checkpoint}",
-            "cmd_hash": cmd_hash,
-            "instance_type": f"a100.{num_gpus}gpu",
-        })
 
 
     for experiment_config in experiment_configs:
@@ -118,6 +127,7 @@ if __name__ == "__main__":
         description = experiment_config["description"]
         instance_type = experiment_config["instance_type"]
         cmd_hash = experiment_config["cmd_hash"]
+        experiment_slug = experiment_config["experiment_slug"]
 
         # If the directory already exists, treat as duplicate and skip
         finished_output_dir = output_dir.replace("/experiments_in_progress/", "/experiments/")
@@ -150,6 +160,7 @@ if __name__ == "__main__":
                 "HF_HOME": "/workspace-SR004.nfs2/.cache/huggingface",
                 "ENV_PREFIX": env_prefix,
                 "WORKDIR": workdir,
+                "NLTK_DATA": "/workspace-SR004.nfs2/nltk_data",
             },
             "instance_type": instance_type,
             "region": extra_options["region"],
@@ -168,6 +179,7 @@ if __name__ == "__main__":
 
         result = client.run_job(payload=payload)
         jobs_launched += 1
+        print("result", result)
 
     if args.dry:
         print(f"[DRY] Total jobs planned: {jobs_planned}")
