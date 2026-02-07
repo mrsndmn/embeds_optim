@@ -34,5 +34,8 @@ def build_my_dataset(training_args: MyTrainingArguments):
     train_dataset = fineweb_dataset
     print("dataset len", len(train_dataset))
 
+    if training_args.limit_dataset_items > 0:
+        train_dataset = train_dataset.select(range(training_args.limit_dataset_items))
+
     return train_dataset
 
