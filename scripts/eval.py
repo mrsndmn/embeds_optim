@@ -15,7 +15,7 @@ from lighteval.logging.evaluation_tracker import EvaluationTracker
 from lighteval.models.transformers.transformers_model import TransformersModel, TransformersModelConfig
 from lighteval.pipeline import ParallelismManager, Pipeline, PipelineParameters
 
-from my.constants import ALL_BENCHMARKS
+from my.constants import BENCHMARK_GROUPS
 
 class NoopEvaluationTracker(EvaluationTracker):
     def __init__(self, *args, **kwargs):
@@ -88,15 +88,14 @@ def main() -> None:
         evaluation_dir = model_checkpoint / "evaluation"
         evaluation_dir.mkdir(parents=True, exist_ok=True)
 
-        evaluation_tracker = NoopEvaluationTracker()
-        pipeline_params = PipelineParameters(launcher_type=ParallelismManager.NONE)
-
-        model = AutoModelForCausalLM.from_pretrained(str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16)
-        config = TransformersModelConfig(model_name=str(model_checkpoint))
-        model = TransformersModel.from_model(model, config)
-
+        hf_model = AutoModelForCausalLM.from_pretrained(str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16)
 
         for benchmark in benchmark_group:
+            evaluation_tracker = NoopEvaluationTracker()
+            pipeline_params = PipelineParameters(launcher_type=ParallelismManager.NONE)
+            config = TransformersModelConfig(model_name=str(model_checkpoint))
+            model = TransformersModel.from_model(hf_model, config)
+
             out_name = _benchmark_to_filename(benchmark)
             out_path = evaluation_dir / f"{out_name}.json"
             if out_path.exists() and not force:
