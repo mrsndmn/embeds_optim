@@ -78,7 +78,7 @@ if __name__ == "__main__":
     author_name = args.author_name
     telegram_nick = args.telegram_nick
     experiment_slug = "MyLLM"
-    num_gpus = 4
+    num_gpus = 2
     instance_type = f"a100.{num_gpus}gpu"
 
     # Get in-progress jobs once at the start
@@ -87,8 +87,14 @@ if __name__ == "__main__":
     in_progress_job_descs = {job.get("job_desc", "") for job in in_progress_jobs}
 
     # Compose full command with explicit output_dir
+    
+    if args.force:
+        force = " --force "
+    else:
+        force = " "
+
     base_cmd = (
-        f"cd {workdir} && ./scripts/jobs/prepare_multinode_accelerate.sh scripts/eval.py --benchmark_group {args.benchmark_group} "
+        f"cd {workdir} && ./scripts/jobs/prepare_multinode_accelerate.sh scripts/eval.py --benchmark_group {args.benchmark_group} {force} "
     )
 
     job_desc = (
@@ -97,7 +103,7 @@ if __name__ == "__main__":
     )
 
     # Check if job with same description already exists in queue
-    if job_desc in in_progress_job_descs:
+    if job_desc in in_progress_job_descs and not args.force:
         print(f"\033[33mSkipping: job already in queue with description:\033[0m {job_desc}")
     else:
         payload = {

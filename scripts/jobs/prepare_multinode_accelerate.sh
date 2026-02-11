@@ -35,8 +35,8 @@ mkdir -p $JOBS_TMP_PROC
 # с которыми работает DDP
 export MASTER_ADDR=$MASTER_HOST_FULL
 export MASTER_PORT=12345
-export WORLD_SIZE=$OMPI_COMM_WORLD_SIZE
-export RANK=$OMPI_COMM_WORLD_RANK
+export WORLD_SIZE=${OMPI_COMM_WORLD_SIZE:-1}
+export RANK=${OMPI_COMM_WORLD_RANK:-0}
 
 NUM_GPUS=$(nvidia-smi -L | nvidia-smi -L | grep -c "GPU")
 
@@ -55,11 +55,12 @@ else
     ACCELERATE_CONFIG_FILE=./configs/accelerate/multinode-template.yaml
 fi
 
+echo "ARGS: $@"
 
 ${ENV_PREFIX}/python ${ENV_PREFIX}/accelerate launch \
     --config_file $ACCELERATE_CONFIG_FILE \
-    --machine_rank $RANK \
-    --num_processes $(($NUM_GPUS * $WORLD_SIZE)) \
+    --machine_rank ${RANK:-0} \
+    --num_processes $((${NUM_GPUS:-1} * ${WORLD_SIZE:-1})) \
     --num_machines $WORLD_SIZE \
     --main_process_ip $MASTER_ADDR \
     --main_process_port $MASTER_PORT \

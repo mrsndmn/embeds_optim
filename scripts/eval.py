@@ -168,7 +168,7 @@ def main() -> None:
         evaluation_dir.mkdir(parents=True, exist_ok=True)
 
         hf_model = AutoModelForCausalLM.from_pretrained(str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16)
-        print("hf_model", type(hf_model))
+        print("hf_model", type(hf_model), "benchmark_group", benchmark_group)
 
         for benchmark in benchmark_group:
             out_name = _benchmark_to_filename(benchmark)
@@ -211,7 +211,10 @@ def main() -> None:
 
             print(f"Saved: {out_path}")
 
-        del hf_model, full_results, results, pipeline, model
+        if len(benchmark_group) > 1:
+            del full_results, results, pipeline, model
+
+        del hf_model
         torch.cuda.empty_cache()
 
 if __name__ == "__main__":
