@@ -23,6 +23,8 @@ You accept an **experiment description** from the user and produce an **experime
      - **instance_type**: e.g. `a100.1gpu`, `a100.2gpu`.
      - **total_batch_size**, **gradient_accumulation_steps**, **limit_dataset_items**, **max_steps** (or **num_train_epochs**) and any other args that define the run.
    - Ensure `total_batch_size = per_device_train_batch_size * num_gpus * gradient_accumulation_steps`.
+   - Recommended per_device_train_batch_size for models sizes: 1B -> batch_size=4, 3B -> batch_size=2
+   - Recommended total_batch_size for full finetuning experiments is 128
 
 4. **Write the plan file**
    - **Path**: `template-llms/experiments/{experiment_slug}.md`
