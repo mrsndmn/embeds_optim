@@ -7,7 +7,10 @@ from my.trainer.arguments import (
 )
 from transformers import AutoTokenizer
 
-from my.models.llama.modeling_llama import MyLlamaForCausalLM
+from my.models.llama.modeling_llama import (
+    LlamaLinearProjectionEmbedding,
+    MyLlamaForCausalLM,
+)
 
 def freeze_model(model: nn.Module):
     for p in model.parameters():
@@ -63,6 +66,36 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
     elif optimized_params == "lm_head":
         freeze_model(model)
         for p in model.lm_head.parameters():
+            p.requires_grad = True
+    elif optimized_params == "embeddings_lm_head":
+        freeze_model(model)
+        for p in model.model.embed_tokens.parameters():
+            p.requires_grad = True
+        for p in model.lm_head.parameters():
+            p.requires_grad = True
+    elif optimized_params == "embeddings_linear_projection":
+        low_dim = training_args.embedding_low_dim
+        config = model.config
+        config.use_embedding_linear_projection = True
+        config.embedding_low_dim = low_dim
+        # Replace embed_tokens with composite: high_dim (frozen) + low_dim + linear (trainable)
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=config.vocab_size,
+            embedding_low_dim=low_dim,
+            hidden_size=config.hidden_size,
+            padding_idx=config.pad_token_id,
+        )
+        model.model.embed_tokens = composite
+        # Do not tie lm_head to embed when using linear projection
+        model._tied_weights_keys = set()
+        freeze_model(model)
+        for p in model.lm_head.parameters():
+            p.requires_grad = True
+        for p in composite.low_dim_embed.parameters():
+            p.requires_grad = True
+        for p in composite.linear.parameters():
             p.requires_grad = True
     elif optimized_params == "lora":
         from peft import LoraConfig, TaskType

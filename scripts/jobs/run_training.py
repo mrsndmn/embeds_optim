@@ -9,6 +9,56 @@ from mls.manager.job.utils import get_in_progress_jobs, training_job_api_from_pr
 
 from my.constants import BASELINE_MODELS
 
+
+def linear_projection_embeddings_poc_experiments() -> list[dict]:
+    """POC: linear-projection embeddings vs baseline (embeddings + LM head)."""
+    experiment_group = "linear-projection-embeddings-poc"
+    experiment_slug = "linear_projection_poc"
+    num_gpus = 1
+    total_batch_size = 16
+    per_device_train_batch_size = 2
+    gradient_accumulation_steps = 4
+    limit_dataset_items = 2048
+    max_sequence_length = 512
+    max_steps = 500
+    instance_type = "a100.1gpu"
+    # Llama 1B from baselines
+    model_checkpoint = BASELINE_MODELS[0]
+    model_slug = model_checkpoint.split("/")[-1]
+
+    configs = []
+    for optimized_params, description in [
+        ("embeddings_linear_projection", "linear-projection embeddings + LM head"),
+        ("embeddings_lm_head", "baseline embeddings + LM head"),
+    ]:
+        args_parts = [
+            f"--model_checkpoint {model_checkpoint}",
+            f"--limit_dataset_items {limit_dataset_items}",
+            f"--gradient_accumulation_steps {gradient_accumulation_steps}",
+            f"--per_device_train_batch_size {per_device_train_batch_size}",
+            f"--max_sequence_length {max_sequence_length}",
+            f"--max_steps {max_steps}",
+            f"--optimized_params {optimized_params}",
+        ]
+        if optimized_params == "embeddings_linear_projection":
+            args_parts.append("--embedding_low_dim 128")
+        args_for_hash = " ".join(args_parts).strip()
+        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+        output_dir = os.path.join(
+            f"artifacts/experiments_in_progress/{experiment_group}",
+            f"{model_slug}_{cmd_hash}",
+        )
+        configs.append({
+            "args": args_for_hash,
+            "output_dir": output_dir,
+            "description": f"{description} ({model_slug})",
+            "cmd_hash": cmd_hash,
+            "instance_type": instance_type,
+            "experiment_slug": experiment_slug,
+        })
+    return configs
+
+
 def build_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch training jobs over a configurable grid.")
 
@@ -107,8 +157,7 @@ if __name__ == "__main__":
     jobs_dry = 0
 
     experiment_configs = [
-        # Experiment groups
-        # finetune_experiments(), # Example experiment group
+        *linear_projection_embeddings_poc_experiments(),
     ]
 
 

@@ -8,6 +8,8 @@ AVAILABLE_OPTIMIZED_PARAMS = [
     "lora",
     "embeddings",
     "lm_head",
+    "embeddings_lm_head",
+    "embeddings_linear_projection",
 ]
 
 @dataclass
@@ -61,4 +63,5 @@ class MyTrainingArguments(TrainingArguments):
 
     # Model
     model_checkpoint: str = field(default="")
-    optimized_params: str = field(default="full") # see AVAILABLE_OPTIMIZED_PARAMS
+    optimized_params: str = field(default="full")  # see AVAILABLE_OPTIMIZED_PARAMS
+    embedding_low_dim: int = field(default=128)

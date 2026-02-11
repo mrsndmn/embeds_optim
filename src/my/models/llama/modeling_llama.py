@@ -51,6 +51,34 @@ from my.trainer.loss import ForCausalLMLossFusedLinearCE
 logger = logging.get_logger(__name__)
 
 
+class LlamaLinearProjectionEmbedding(nn.Module):
+    """Composite embeddings: inputs_embeds = linear(low_dim_embed(ids)) + high_dim_embed(ids)."""
+
+    def __init__(
+        self,
+        high_dim_embed: nn.Embedding | None,
+        vocab_size: int,
+        embedding_low_dim: int,
+        hidden_size: int,
+        padding_idx: int | None,
+    ):
+        super().__init__()
+        self.high_dim_embed = (
+            high_dim_embed
+            if high_dim_embed is not None
+            else nn.Embedding(vocab_size, hidden_size, padding_idx=padding_idx or 0)
+        )
+        self.low_dim_embed = nn.Embedding(
+            vocab_size, embedding_low_dim, padding_idx=padding_idx or 0
+        )
+        self.linear = nn.Linear(embedding_low_dim, hidden_size)
+
+    def forward(self, input_ids: torch.LongTensor) -> torch.Tensor:
+        low = self.linear(self.low_dim_embed(input_ids))
+        high = self.high_dim_embed(input_ids)
+        return low + high
+
+
 @use_kernel_forward_from_hub("RMSNorm")
 class LlamaRMSNorm(nn.Module):
     def __init__(self, hidden_size, eps=1e-6):
@@ -366,7 +394,18 @@ class LlamaModel(LlamaPreTrainedModel):
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab_size
 
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        if getattr(config, "use_embedding_linear_projection", False):
+            self.embed_tokens = LlamaLinearProjectionEmbedding(
+                high_dim_embed=None,
+                vocab_size=config.vocab_size,
+                embedding_low_dim=config.embedding_low_dim,
+                hidden_size=config.hidden_size,
+                padding_idx=self.padding_idx,
+            )
+        else:
+            self.embed_tokens = nn.Embedding(
+                config.vocab_size, config.hidden_size, self.padding_idx
+            )
         self.layers = nn.ModuleList(
             [LlamaDecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
         )
@@ -441,12 +480,15 @@ class LlamaModel(LlamaPreTrainedModel):
 
 @auto_docstring
 class MyLlamaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 
     def __init__(self, config):
         super().__init__(config)
+        if getattr(config, "use_embedding_linear_projection", False):
+            self._tied_weights_keys = set()
+        else:
+            self._tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
         self.model = LlamaModel(config)
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
@@ -552,9 +594,11 @@ class LlamaForTokenClassification(GenericForTokenClassification, LlamaPreTrained
 
 __all__ = [
     "LlamaForCausalLM",
+    "LlamaLinearProjectionEmbedding",
     "LlamaModel",
     "LlamaPreTrainedModel",
     "LlamaForSequenceClassification",
     "LlamaForQuestionAnswering",
     "LlamaForTokenClassification",
+    "MyLlamaForCausalLM",
 ]
