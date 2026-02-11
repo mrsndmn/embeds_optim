@@ -78,7 +78,7 @@ if __name__ == "__main__":
     author_name = args.author_name
     telegram_nick = args.telegram_nick
     experiment_slug = "MyLLM"
-    num_gpus = 1
+    num_gpus = 4
     instance_type = f"a100.{num_gpus}gpu"
 
     # Get in-progress jobs once at the start

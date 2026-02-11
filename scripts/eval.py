@@ -2,8 +2,10 @@
 """Run LightEval benchmarks for one or more model checkpoints and save results per benchmark."""
 
 import argparse
+import fcntl
 import json
 import numbers
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -15,7 +17,7 @@ from lighteval.logging.evaluation_tracker import EvaluationTracker
 from lighteval.models.transformers.transformers_model import TransformersModel, TransformersModelConfig
 from lighteval.pipeline import ParallelismManager, Pipeline, PipelineParameters
 
-from my.constants import BENCHMARK_GROUPS
+from my.constants import BENCHMARK_GROUPS, BENCHMARK_TO_EVAL_BATCH_SIZE, BENCHMARK_TO_MAX_NEW_TOKENS, is_generative_bench
 
 class NoopEvaluationTracker(EvaluationTracker):
     def __init__(self, *args, **kwargs):
@@ -55,14 +57,17 @@ def _check_checkpoint(path: Path) -> Path:
     return resolved
 
 
-def _discover_checkpoints(root: Path) -> list[Path]:
+def _discover_checkpoints(root: Path, model_filter=None) -> list[Path]:
     """Traverse directory tree under root and collect all checkpoint dirs (checkpoint-* with config.json)."""
     checkpoints = []
     if not root.is_dir():
         return checkpoints
     for path in root.rglob("checkpoint-*"):
         if path.is_dir() and (path / "config.json").exists():
-            checkpoints.append(path.resolve())
+            path_resolved = path.resolve()
+            if model_filter is not None and model_filter not in str(path_resolved):
+                continue
+            checkpoints.append(path_resolved)
     return sorted(checkpoints)
 
 
@@ -70,6 +75,20 @@ def main() -> None:
 
     import ssl
     ssl._create_default_https_context = ssl._create_unverified_context
+
+    # LightEval task modules (e.g. ifeval, ifbench) require NLTK punkt. With multi-node/multi-process
+    # runs, all processes would download concurrently and race on the same NLTK_DATA dir → FileExistsError.
+    # Use a file lock so only one process downloads; others wait and then see the data.
+    import nltk
+    nltk_data_dir = os.environ.get("NLTK_DATA", os.path.expanduser("~/nltk_data"))
+    os.makedirs(nltk_data_dir, exist_ok=True)
+    lock_path = os.path.join(nltk_data_dir, ".nltk_download.lock")
+    with open(lock_path, "a") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            nltk.download("punkt", quiet=True, download_dir=nltk_data_dir)
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
     parser = argparse.ArgumentParser(
         description="Evaluate one or more model checkpoints on one or more LightEval benchmarks.",
@@ -81,6 +100,11 @@ def main() -> None:
         choices=BENCHMARK_GROUPS.keys(),
         help="Benchmark group:" + ", ".join(BENCHMARK_GROUPS.keys()),
     )
+    parser.add_argument(
+        "--model_filter", "--model-filter",
+        default=None,
+    )
+
     parser.add_argument(
         "--force",
         action="store_true",
@@ -105,7 +129,7 @@ def main() -> None:
     else:
         artifacts_root = Path("artifacts/experiments").resolve()
 
-    model_paths = _discover_checkpoints(artifacts_root)
+    model_paths = _discover_checkpoints(artifacts_root, model_filter=args.model_filter)
     if not model_paths:
         print(f"No checkpoints found under {artifacts_root}", file=sys.stderr)
         sys.exit(1)
@@ -144,6 +168,7 @@ def main() -> None:
         evaluation_dir.mkdir(parents=True, exist_ok=True)
 
         hf_model = AutoModelForCausalLM.from_pretrained(str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16)
+        print("hf_model", type(hf_model))
 
         for benchmark in benchmark_group:
             out_name = _benchmark_to_filename(benchmark)
@@ -153,8 +178,21 @@ def main() -> None:
                 continue
 
             evaluation_tracker = NoopEvaluationTracker()
-            pipeline_params = PipelineParameters(launcher_type=ParallelismManager.NONE)
-            config = TransformersModelConfig(model_name=str(model_checkpoint))
+            pipeline_params = PipelineParameters(
+                launcher_type=ParallelismManager.NONE,
+            )
+            batch_size = BENCHMARK_TO_EVAL_BATCH_SIZE.get(benchmark, None)
+            max_new_tokens = BENCHMARK_TO_MAX_NEW_TOKENS.get(benchmark, None)
+            if is_generative_bench(benchmark):
+                assert max_new_tokens is not None, "Max new tokens is required for generative benchmarks!"
+
+            config = TransformersModelConfig(
+                model_name=str(model_checkpoint),
+                batch_size=batch_size,
+                generation_parameters={
+                    'max_new_tokens': max_new_tokens,
+                }
+            )
             model = TransformersModel.from_model(hf_model, config)
 
             pipeline = Pipeline(
@@ -162,6 +200,7 @@ def main() -> None:
                 pipeline_parameters=pipeline_params,
                 evaluation_tracker=evaluation_tracker,
                 tasks=benchmark,
+                # max_samples=1,
             )
             results = pipeline.evaluate()
             pipeline.show_results()
@@ -172,7 +211,8 @@ def main() -> None:
 
             print(f"Saved: {out_path}")
 
-        del hf_model
+        del hf_model, full_results, results, pipeline, model
+        torch.cuda.empty_cache()
 
 if __name__ == "__main__":
     main()
