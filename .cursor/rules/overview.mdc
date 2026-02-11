@@ -16,7 +16,7 @@ You are runned on 1-GPU machine. But you are able to run distributed training an
 All experiments must be described as a code in @scripts/jobs/run_training.py script. This script handles idempotence: jobs that was already runned (or are in progress), wont be runned at the second time.
 
 ```
-python scripts/jobs/run_training.py
+PYTHONPATH=./src python scripts/jobs/run_training.py
 ```
 
 ## Evaluation
@@ -24,7 +24,7 @@ python scripts/jobs/run_training.py
 All models checkpoints must be always evaluated. This is handled by @scripts/jobs/run_evaluation.py script. It iterates over all experiments and all checkpoints and evaluates them.
 
 ```
-python scripts/jobs/run_evaluation.py
+PYTHONPATH=./src python scripts/jobs/run_evaluation.py
 ```
 
 # Baselines
