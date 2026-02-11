@@ -114,7 +114,7 @@ if __name__ == "__main__":
     )
 
     job_desc = (
-        f"[<PROJECT_SLUG>/{experiment_slug}]: Eval benchmark_group={args.benchmark_group} force={args.force} "
+        f"[embeds_optim/{experiment_slug}]: Eval benchmark_group={args.benchmark_group} force={args.force} "
         f"#{author_name} #rnd #multimodal #notify_completed @{telegram_nick}"
     )
 

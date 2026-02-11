@@ -6,9 +6,9 @@ alwaysApply: true
 
 This project is based on the [transformers](https://github.com/huggingface/transformers) library of version 5.1.0
 
-# Goals of <PROJECT_SLUG> project
+# Goals of embeds_optim project
 
-<PROJECT_GOAL>
+New optimization method for embeddings layer in transformers models
 
 # Environment
 

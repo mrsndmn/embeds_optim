@@ -136,7 +136,7 @@ if __name__ == "__main__":
         )
 
         job_desc = (
-            f"[<PROJECT_SLUG>/{experiment_slug}]: {description} {cmd_hash} "
+            f"[embeds_optim/{experiment_slug}]: {description} {cmd_hash} "
             f"#{author_name} #rnd #multimodal #notify_completed @{telegram_nick}"
         )
 
