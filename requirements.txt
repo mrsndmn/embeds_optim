@@ -9,3 +9,5 @@ rouge-score
 datasets
 accelerate
 liger-kernel
+tensorboard
+tabulate

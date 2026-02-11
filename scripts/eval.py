@@ -121,6 +121,12 @@ def main() -> None:
         action="store_true",
         help="Print checkpoints and benchmarks to be evaluated and counts only; do not run evaluation.",
     )
+    parser.add_argument(
+        "--output",
+        choices=("text", "json"),
+        default="text",
+        help="In --dry mode only: output format. json prints only expected_evaluations count to stdout.",
+    )
     args = parser.parse_args()
     benchmark_group = BENCHMARK_GROUPS[args.benchmark_group]
     force = args.force
@@ -136,12 +142,6 @@ def main() -> None:
         sys.exit(1)
 
     if args.dry:
-        print("Checkpoints:")
-        for p in model_paths:
-            print(f"  {p}")
-        print("\nBenchmarks:")
-        for b in benchmark_group:
-            print(f"  {b}")
         to_run = 0
         to_skip = 0
         for model_checkpoint in model_paths:
@@ -153,6 +153,15 @@ def main() -> None:
                     to_skip += 1
                 else:
                     to_run += 1
+        if args.output == "json":
+            print(json.dumps({"expected_evaluations": to_run}))
+            return
+        print("Checkpoints:")
+        for p in model_paths:
+            print(f"  {p}")
+        print("\nBenchmarks:")
+        for b in benchmark_group:
+            print(f"  {b}")
         total = len(model_paths) * len(benchmark_group)
         print(f"\nStatistics:")
         print(f"  checkpoints: {len(model_paths)}")

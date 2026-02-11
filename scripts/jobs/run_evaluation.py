@@ -1,7 +1,8 @@
 import argparse
 import hashlib
-import sys
+import json
 import os
+import sys
 from itertools import product
 from typing import List, Optional
 
@@ -13,6 +14,13 @@ from my.constants import BENCHMARK_GROUPS
 def build_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch training jobs over a configurable grid.")
 
+    # Output format for automation (e.g. bot parsing)
+    parser.add_argument(
+        "--output",
+        choices=("text", "json"),
+        default="text",
+        help="Output format: text (default) or json. When json, prints only launched_jobs JSON to stdout.",
+    )
 
     # General execution/runtime configuration
     parser.add_argument(
@@ -61,17 +69,25 @@ def build_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _log(msg: str, output_json: bool) -> None:
+    """Print to stdout (text mode) or stderr (json mode) so JSON is the only stdout in json mode."""
+    if output_json:
+        print(msg, file=sys.stderr)
+    else:
+        print(msg)
+
+
 if __name__ == "__main__":
     args = build_args()
+    output_json = args.output == "json"
 
     workdir = os.getcwd()
     workdir = workdir.replace('/mnt/virtual_ai0001053-00054_SR004-nfs2/', '/workspace-SR004.nfs2/')
 
     python_path = sys.executable
     env_prefix = python_path.removesuffix("/python").replace('/home/jovyan/.mlspace/envs/', '/workspace-SR004.nfs2/d.tarasov/envs/')
-    print(f"env_prefix={env_prefix}")
-    print(f"workdir={workdir}")
-
+    _log(f"env_prefix={env_prefix}", output_json)
+    _log(f"workdir={workdir}", output_json)
 
     client, extra_options = training_job_api_from_profile(args.profile)
 
@@ -87,7 +103,7 @@ if __name__ == "__main__":
     in_progress_job_descs = {job.get("job_desc", "") for job in in_progress_jobs}
 
     # Compose full command with explicit output_dir
-    
+
     if args.force:
         force = " --force "
     else:
@@ -102,9 +118,11 @@ if __name__ == "__main__":
         f"#{author_name} #rnd #multimodal #notify_completed @{telegram_nick}"
     )
 
+    launched_jobs: List[dict] = []
+
     # Check if job with same description already exists in queue
     if job_desc in in_progress_job_descs and not args.force:
-        print(f"\033[33mSkipping: job already in queue with description:\033[0m {job_desc}")
+        _log(f"\033[33mSkipping: job already in queue with description:\033[0m {job_desc}", output_json)
     else:
         payload = {
             "script": base_cmd,
@@ -126,11 +144,15 @@ if __name__ == "__main__":
             "processes_per_worker": 1,
         }
 
-        print(f"\033[32m Would launch with description:\033[0m {job_desc}")
-        print(f"\033[90m     Command: {base_cmd}\033[0m")
+        _log(f"\033[32m Would launch with description:\033[0m {job_desc}", output_json)
+        _log(f"\033[90m     Command: {base_cmd}\033[0m", output_json)
 
         if args.dry:
-            print(f"[DRY] Jobs printed (dry).")
+            _log(f"[DRY] Jobs printed (dry).", output_json)
         else:
             result = client.run_job(payload=payload)
-            print(f"Job launched.", result)
+            launched_jobs.append({"job_desc": job_desc, "result": result})
+            _log(f"Job launched. {result}", output_json)
+
+    if output_json:
+        print(json.dumps({"launched_jobs": launched_jobs}, ensure_ascii=False, default=str))

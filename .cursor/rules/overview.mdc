@@ -27,6 +27,21 @@ All models checkpoints must be always evaluated. This is handled by @scripts/job
 PYTHONPATH=./src python scripts/jobs/run_evaluation.py
 ```
 
+## Results (dump evaluation table)
+
+@scripts/results.py iterates over `artifacts/experiments/` (see @.cursor/rules/artifacts-structure.mdc), loads evaluation results **only for the last checkpoint** in each experiment/model, and prints an aggregated table.
+
+```
+PYTHONPATH=./src python scripts/results.py [OPTIONS]
+```
+
+Options:
+
+- `--tablefmt simple|latex` — output format (default: simple).
+- `--experiment_group EXP [EXP ...]` — restrict to these experiment names (paths under `artifacts/experiments/`).
+- `--model SUBSTR` — only include checkpoints whose path contains this substring (e.g. model slug).
+- `--artifacts PATH` — artifacts root (default: `artifacts`).
+
 # Baselines
 
 You have baseline models that are already evaluated.

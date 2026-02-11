@@ -472,6 +472,10 @@ class MyLlamaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
         **kwargs: Unpack[TransformersKwargs],
     ) -> CausalLMOutputWithPast:
         r"""
+        Args:
+            fused_linear_cross_entropy: If True, use fused linear+cross-entropy loss (no logits returned).
+            num_items_in_batch: Number of non-padding tokens in the batch; used for loss normalization when fused_linear_cross_entropy is True.
+
         Example:
 
         ```python

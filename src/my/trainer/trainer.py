@@ -1,4 +1,6 @@
+import os
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
@@ -168,6 +170,25 @@ class MyTrainer(Trainer):
 
 
 
+    def _remove_optimizer_states_from_previous_checkpoints(self, current_checkpoint_dir: Path) -> None:
+        """Remove optimizer.pt and scheduler.pt from all checkpoint dirs except the current one."""
+        if not current_checkpoint_dir.is_dir():
+            return
+        parent = current_checkpoint_dir.parent
+        for path in parent.iterdir():
+            if not path.is_dir() or not path.name.startswith("checkpoint-"):
+                continue
+            if path == current_checkpoint_dir:
+                continue
+            for name in ("optimizer.pt", "scheduler.pt"):
+                f = path / name
+                if f.is_file():
+                    try:
+                        f.unlink()
+                        logger.info("Removed optimizer state %s from previous checkpoint %s", name, path)
+                    except OSError as e:
+                        logger.warning("Failed to remove %s from %s: %s", f, path, e)
+
     def save_model(self, output_dir: str | None = None, _internal_call: bool = False):
 
         while True:
@@ -177,3 +198,7 @@ class MyTrainer(Trainer):
             except Exception as e:
                 print("Error in saving model", e)
                 time.sleep(300)
+        if self.is_world_process_zero():
+            saved_dir = Path(output_dir or self.args.output_dir)
+            if saved_dir.name.startswith("checkpoint-"):
+                self._remove_optimizer_states_from_previous_checkpoints(saved_dir)
