@@ -87,6 +87,7 @@ def main() -> None:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
             nltk.download("punkt", quiet=True, download_dir=nltk_data_dir)
+            nltk.download("punkt_tab", quiet=True, download_dir=nltk_data_dir)
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
@@ -186,6 +187,7 @@ def main() -> None:
             if is_generative_bench(benchmark):
                 assert max_new_tokens is not None, "Max new tokens is required for generative benchmarks!"
 
+            print(benchmark, "batch_size", batch_size, "max_new_tokens", max_new_tokens)
             config = TransformersModelConfig(
                 model_name=str(model_checkpoint),
                 batch_size=batch_size,

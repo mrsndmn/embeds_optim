@@ -28,6 +28,8 @@ BENCHMARK_GROUPS = MappingProxyType({
 })
 
 BENCHMARK_TO_EVAL_BATCH_SIZE = MappingProxyType({
+    "arc": 256,
+    "hellaswag": 512,
     "mmlu_pro": 32,
 })
 
