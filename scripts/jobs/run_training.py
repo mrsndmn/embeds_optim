@@ -7,6 +7,7 @@ from typing import List, Optional
 
 from mls.manager.job.utils import get_in_progress_jobs, training_job_api_from_profile
 
+from my.constants import BASELINE_MODELS
 
 def build_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch training jobs over a configurable grid.")
@@ -49,43 +50,34 @@ def build_args() -> argparse.Namespace:
 
     return parser.parse_args()
 
-def finetune_experiments():
-
-    experiment_configs = []
-
-    experiment_slug = "MyLLM"
-    experiment_group = "fineweb_finetune"
-    model_checkpoints = [
-        "unsloth/Llama-3.2-1B",
-        "unsloth/Llama-3.2-3B",
-    ]
-
-    num_gpus = 4
-    total_batch_size = 4
-    per_device_train_batch_size = 1
-    gradient_accumulation_steps = total_batch_size // (per_device_train_batch_size * num_gpus)
-
-    for model_checkpoint in model_checkpoints:
-
-        # Build arguments-only string (exactly what the script receives) for hashing
-        model_checkpoint_for_output_dir = model_checkpoint.split("/")[-1]
-        args_parts = [
-                f"--model_checkpoint {model_checkpoint} --limit_dataset_items 16 --gradient_accumulation_steps {gradient_accumulation_steps}",
-        ]
-        args_for_hash = " ".join(args_parts).strip()
-        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
-        output_dir = os.path.join(f"artifacts/experiments_in_progress/{experiment_group}", f"{model_checkpoint_for_output_dir}_{cmd_hash}")
-
-        experiment_configs.append({
-            "args": args_for_hash,
-            "output_dir": output_dir,
-            "description": f"{model_checkpoint}",
-            "cmd_hash": cmd_hash,
-            "instance_type": f"a100.{num_gpus}gpu",
-            "experiment_slug": experiment_slug,
-        })
-
-    return experiment_configs
+# # Example experiment group with simple finetuning
+# def finetune_experiments():
+#     experiment_configs = []
+#     experiment_slug = "MyLLM"
+#     experiment_group = "fineweb_finetune"
+#     model_checkpoints = BASELINE_MODELS
+#     num_gpus = 2
+#     total_batch_size = 4
+#     per_device_train_batch_size = 1
+#     gradient_accumulation_steps = total_batch_size // (per_device_train_batch_size * num_gpus)
+#     for model_checkpoint in model_checkpoints:
+#         # Build arguments-only string (exactly what the script receives) for hashing
+#         model_checkpoint_for_output_dir = model_checkpoint.split("/")[-1]
+#         args_parts = [
+#                 f"--model_checkpoint {model_checkpoint} --limit_dataset_items 16 --gradient_accumulation_steps {gradient_accumulation_steps}",
+#         ]
+#         args_for_hash = " ".join(args_parts).strip()
+#         cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+#         output_dir = os.path.join(f"artifacts/experiments_in_progress/{experiment_group}", f"{model_checkpoint_for_output_dir}_{cmd_hash}")
+#         experiment_configs.append({
+#             "args": args_for_hash,
+#             "output_dir": output_dir,
+#             "description": f"{model_checkpoint}",
+#             "cmd_hash": cmd_hash,
+#             "instance_type": f"a100.{num_gpus}gpu",
+#             "experiment_slug": experiment_slug,
+#         })
+#     return experiment_configs
 
 
 if __name__ == "__main__":
@@ -115,7 +107,8 @@ if __name__ == "__main__":
     jobs_dry = 0
 
     experiment_configs = [
-        finetune_experiments(),
+        # Experiment groups
+        # finetune_experiments(), # Example experiment group
     ]
 
 

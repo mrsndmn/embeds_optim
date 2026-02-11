@@ -26,19 +26,3 @@ artifacts/
 * artifacts/experiments/original_models/Llama-3.2-3B/checkpoint-0 - original model checkpoint for Llama 3.2 3B
 * artifacts/experiments/<experiment_name>/checkpoint-<train_step> - model checkpoint for corresponding train step
 * artifacts/experiments/<experiment_name>/checkpoint-<train_step>/evaluation/<benchmark_name>.json - evaluation results for the benchmark
-
-
-# Scripts
-
-## Original Models
-All original models must be saved in artifacts and then evaluated.
-Script `scripts/run_once/save_baseline_models.py` saves original models as artifact as `original_models` experiment. This script is idempotend and do not saves the same model if it is already exists.
-
-Run example:
-```
-python scripts/run_once/save_baseline_models.py
-```
-
-## Evaluation
-
-python -m pdb -c continue scripts/eval.py --model /tmp/experiments/llama_test/checkpoint-16 
