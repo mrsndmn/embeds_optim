@@ -11,3 +11,4 @@ accelerate
 liger-kernel
 tensorboard
 tabulate
+claude-agent-sdk
