@@ -1,0 +1,473 @@
+"""AgentHelper — Claude Agent SDK wrapper with multi-turn support.
+
+Uses ``ClaudeSDKClient`` so a single session can hold context across
+multiple follow-up queries (e.g. debug -> fix -> verify cycle).
+
+For one-shot tasks (hypothesis generation, result analysis) the simpler
+``query()`` helper is still available via ``run_oneshot``.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    ResultMessage,
+    TextBlock,
+    query,
+)
+
+from .base import read_all_experiment_plans
+
+logger = logging.getLogger("agent")
+
+# ---------------------------------------------------------------------------
+# System prompt template — injected once per session
+# ---------------------------------------------------------------------------
+
+SYSTEM_PROMPT = """\
+You are a research engineer assistant working on an ML experiments project.
+
+## Project layout
+
+- **Source code**: `src/my/` (models, trainer, data, constants)
+- **Training jobs script**: `scripts/jobs/run_training.py` — defines experiment_configs, launches MLS jobs
+- **Evaluation script**: `scripts/jobs/run_evaluation.py` — launches evaluation jobs
+- **Results script**: `scripts/results.py` — aggregates evaluation tables
+- **Experiment plans**: `experiments/<slug>.md` — one file per experiment
+- **Artifacts**: `artifacts/experiments/<experiment_name>/<model>/<checkpoint>/`
+
+## Baseline models
+
+Defined in `src/my/constants.py` as `BASELINE_MODELS`.
+
+## Experiment plan format
+
+Each experiment plan in `experiments/` follows this structure:
+- **Hypothesis / goal**: what is being tested
+- **Setup**: base model(s), training config, artifact paths
+- **Code changes**: model/tokenizer and trainer files to modify (or "None")
+- **Jobs**: table of jobs with num_gpus, instance_type, batch size, steps
+- **Results**: benchmark table (filled after evaluation)
+- **Conclusions**: takeaway and next steps
+- **Changelog / notes**: dated log entries
+
+## Artifacts structure
+
+```
+artifacts/experiments/<experiment_name>/<model_name>/checkpoint-<step>/
+    config.json
+    model.safetensors
+    evaluation/
+        arc.json
+        hellaswag.json
+        mmlu_pro.json
+```
+
+## Key conventions
+
+- All experiments must be described as code in `scripts/jobs/run_training.py` (experiment_configs list).
+- Training uses `total_batch_size = per_device_train_batch_size * num_gpus * gradient_accumulation_steps`.
+- Recommended per_device_train_batch_size: 1B -> 4, 3B -> 2. Recommended total_batch_size: 128.
+- After code changes, always commit with a descriptive message.
+
+{extra_context}
+"""
+
+
+def _build_options(
+    workdir: str,
+    python_executable: str,
+    system_prompt: str,
+) -> ClaudeAgentOptions:
+    """Build agent options shared by both one-shot and multi-turn modes."""
+    return ClaudeAgentOptions(
+        system_prompt=system_prompt,
+        model="sonnet",
+        allowed_tools=[
+            "Bash", "Read", "Write", "Edit", "Grep", "Glob",
+            "mcp__mls_job__get_job_status",
+            "mcp__mls_job__save_job_logs_to_file",
+            "mcp__mls_job__instance_types",
+        ],
+        permission_mode="bypassPermissions",
+        cwd=workdir,
+        mcp_servers={
+            "mls_job": {
+                "command": python_executable,
+                "args": [
+                    "-c",
+                    (
+                        "from mls.manager.job.mcp_server import run_mcp_server_stdio; "
+                        "run_mcp_server_stdio()"
+                    ),
+                ],
+            },
+        },
+    )
+
+
+def _collect_text(message: Any) -> str:
+    """Extract text blocks from an AssistantMessage."""
+    parts: List[str] = []
+    if isinstance(message, AssistantMessage):
+        for block in message.content:
+            if isinstance(block, TextBlock):
+                parts.append(block.text)
+    return "\n".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# AgentHelper
+# ---------------------------------------------------------------------------
+
+class AgentHelper:
+    """Invokes Claude for intelligent research-loop tasks.
+
+    Supports both:
+    * **one-shot** calls (``run_oneshot``) — independent ``query()`` calls
+    * **multi-turn sessions** (``open_session`` / ``send`` / ``close_session``) —
+      via ``ClaudeSDKClient`` for iterative debug / review / coding flows
+    """
+
+    def __init__(self, workdir: str, python_executable: str):
+        self._log = logging.getLogger("agent")
+        self.workdir = workdir
+        self.python_executable = python_executable
+        self._active_client: Optional[ClaudeSDKClient] = None
+
+    # -- system prompt construction ----------------------------------------
+
+    def _system_prompt(self, extra_context: str = "") -> str:
+        return SYSTEM_PROMPT.format(extra_context=extra_context)
+
+    def _experiment_context(self) -> str:
+        """Build extra-context block listing current experiment plans."""
+        plans = read_all_experiment_plans(self.workdir)
+        return f"## Current experiment plans\n\n{plans}"
+
+    # -- one-shot ----------------------------------------------------------
+
+    async def run_oneshot(self, prompt: str, extra_context: str = "") -> str:
+        """Run a single agent task and return concatenated text response."""
+        full_context = self._experiment_context()
+        if extra_context:
+            full_context += f"\n\n{extra_context}"
+
+        options = _build_options(
+            self.workdir, self.python_executable,
+            self._system_prompt(full_context),
+        )
+        self._log.info("Invoking one-shot agent…")
+        self._log.debug("Prompt:\n%s", prompt[:500])
+
+        text_parts: List[str] = []
+        total_cost = 0.0
+        async for message in query(prompt=prompt, options=options):
+            if isinstance(message, AssistantMessage):
+                text_parts.append(_collect_text(message))
+            elif isinstance(message, ResultMessage):
+                total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
+
+        response = "\n".join(text_parts)
+        self._log.info(
+            "One-shot agent done (cost=$%.4f, %d chars)", total_cost, len(response),
+        )
+        return response
+
+    # -- multi-turn session ------------------------------------------------
+
+    async def open_session(
+        self, initial_prompt: str, extra_context: str = "",
+    ) -> str:
+        """Start a ``ClaudeSDKClient`` session and send the first prompt.
+
+        Returns the agent's first response text.
+        """
+        full_context = self._experiment_context()
+        if extra_context:
+            full_context += f"\n\n{extra_context}"
+
+        options = _build_options(
+            self.workdir, self.python_executable,
+            self._system_prompt(full_context),
+        )
+        self._log.info("Opening multi-turn session…")
+        client = ClaudeSDKClient(options=options)
+        await client.connect(prompt=initial_prompt)
+        self._active_client = client
+
+        return await self._drain_response()
+
+    async def send(self, prompt: str) -> str:
+        """Send a follow-up message in the current session."""
+        if self._active_client is None:
+            raise RuntimeError("No active session — call open_session first")
+
+        self._log.info("Sending follow-up to agent…")
+        self._log.debug("Follow-up prompt:\n%s", prompt[:500])
+        await self._active_client.query(prompt)
+        return await self._drain_response()
+
+    async def close_session(self) -> None:
+        """Disconnect the current multi-turn session."""
+        if self._active_client is not None:
+            self._log.info("Closing agent session")
+            await self._active_client.disconnect()
+            self._active_client = None
+
+    async def _drain_response(self) -> str:
+        """Read all messages from the current session until a ResultMessage."""
+        assert self._active_client is not None
+        text_parts: List[str] = []
+        total_cost = 0.0
+        async for message in self._active_client.receive_response():
+            if isinstance(message, AssistantMessage):
+                text_parts.append(_collect_text(message))
+            elif isinstance(message, ResultMessage):
+                total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
+
+        response = "\n".join(text_parts)
+        self._log.info(
+            "Agent response received (cost=$%.4f, %d chars)", total_cost, len(response),
+        )
+        self._log.debug("Response:\n%s", response[:1000])
+        return response
+
+    # -- high-level convenience methods ------------------------------------
+
+    async def debug_failure(
+        self,
+        stage_name: str,
+        job_name: str,
+        logs: str,
+        context: str = "",
+    ) -> str:
+        """Multi-turn debug session: analyse failure, fix code, verify."""
+        safe = lambda s: re.sub(r"[^\w\-.]", "_", s)[:80]
+        log_path = Path("/tmp") / f"debug_{safe(stage_name)}_{safe(job_name)}_{uuid.uuid4().hex}.log"
+        log_path.write_text(logs, encoding="utf-8")
+        self._log.info("Job logs saved to %s", log_path)
+
+        initial_prompt = f"""\
+A pipeline stage **{stage_name}** failed. The failing MLS job name is `{job_name}`.
+
+## Job logs
+
+Full job logs are in this file (read it to analyse the failure):
+
+  {log_path}
+
+## Additional context
+
+{context or "No additional context."}
+
+## Your task
+
+1. Read the logs from the file above and identify the root cause of the failure.
+2. If the failure is caused by a code bug in this repository, fix it.
+   - Source code is in `src/`, training scripts in `scripts/`.
+   - After fixing, run `git add -A && git commit -m "fix: <short description>"`.
+3. If the failure is an infrastructure/transient issue (OOM, node failure, etc.),
+   say so and recommend retrying.
+4. Print a concise summary of what you found and what you did.
+"""
+        try:
+            response = await self.open_session(initial_prompt)
+            return response
+        finally:
+            await self.close_session()
+
+    async def generate_hypothesis(
+        self,
+        goal: str,
+        results_so_far: str = "",
+    ) -> str:
+        """Ask the agent to generate experiment hypotheses."""
+        prompt = f"""\
+## Project goal
+
+{goal}
+
+## Results so far
+
+{results_so_far or "(no previous results)"}
+
+## Your task
+
+Based on the project goal and any previous results, generate 1-3 concrete
+experiment hypotheses. For each hypothesis:
+
+1. **Name**: short slug (lowercase, hyphenated).
+2. **Hypothesis**: what you expect to happen and why.
+3. **Approach**: what code changes / training configs are needed.
+4. **Expected outcome**: what metrics should improve and by roughly how much.
+
+Be specific and actionable. Prefer small, incremental experiments.
+Print your hypotheses in a structured format.
+"""
+        return await self.run_oneshot(prompt)
+
+    async def plan_experiment(
+        self,
+        hypothesis: str,
+        experiment_slug: str,
+    ) -> str:
+        """Ask the agent to write a full experiment plan file.
+
+        Uses multi-turn so the agent can read existing code and plans
+        before writing.
+        """
+        prompt = f"""\
+## Task: write an experiment plan
+
+Create a detailed experiment plan for the following hypothesis and save it
+to `experiments/{experiment_slug}.md`.
+
+### Hypothesis
+
+{hypothesis}
+
+### Instructions
+
+Follow the experiment plan format described in your system prompt. Specifically:
+
+1. Read `src/my/constants.py` to know the BASELINE_MODELS.
+2. Read `scripts/jobs/run_training.py` to understand how experiment_configs work.
+3. Read `experiments/example_exp.md` for the plan template.
+4. Write the plan to `experiments/{experiment_slug}.md` with:
+   - Hypothesis / goal
+   - Setup (base models, training config, artifact paths)
+   - Code changes needed (or "None")
+   - Jobs table
+   - Empty results table
+   - Conclusions placeholder
+5. After writing, run `git add experiments/{experiment_slug}.md && git commit -m "plan: {experiment_slug}"`.
+6. Print a short summary of the plan.
+"""
+        try:
+            response = await self.open_session(prompt)
+            return response
+        finally:
+            await self.close_session()
+
+    async def implement_experiment(
+        self,
+        experiment_slug: str,
+    ) -> str:
+        """Multi-turn session: implement code changes from an experiment plan."""
+        plan = (Path(self.workdir) / "experiments" / f"{experiment_slug}.md").read_text(
+            encoding="utf-8",
+        )
+        prompt = f"""\
+## Task: implement experiment code changes
+
+Below is the experiment plan. Implement all required code changes.
+
+### Experiment plan
+
+```markdown
+{plan}
+```
+
+### Instructions
+
+1. Read the plan's **Code changes** section to know which files to modify.
+2. Read the relevant source files before editing.
+3. Implement changes in `src/my/` (models, trainer, etc.) as specified.
+4. Add the experiment config to `scripts/jobs/run_training.py`:
+   - Add a function (e.g. `{experiment_slug.replace("-", "_")}_experiments()`) that returns
+     a list of experiment_config dicts.
+   - Append a call to it in the `experiment_configs` list.
+5. After all changes, commit: `git add -A && git commit -m "feat: implement {experiment_slug}"`.
+6. Print a summary of all files changed.
+"""
+        try:
+            response = await self.open_session(prompt)
+            return response
+        finally:
+            await self.close_session()
+
+    async def test_changes(self, experiment_slug: str) -> str:
+        """Multi-turn session: run sanity checks on implemented changes."""
+        prompt = f"""\
+## Task: test changes for experiment `{experiment_slug}`
+
+### Instructions
+
+1. Read the experiment plan at `experiments/{experiment_slug}.md`.
+2. Run a quick syntax / import check:
+   ```bash
+   PYTHONPATH=./src python -c "import my; print('imports OK')"
+   ```
+3. Run the training script in dry-run mode to verify experiment configs:
+   ```bash
+   PYTHONPATH=./src python scripts/jobs/run_training.py --dry
+   ```
+4. Run the evaluation script in dry-run mode:
+   ```bash
+   PYTHONPATH=./src python scripts/jobs/run_evaluation.py --dry
+   ```
+5. If any step fails, fix the code and re-run. Commit fixes.
+6. Print a test summary: what passed, what failed, what was fixed.
+"""
+        try:
+            response = await self.open_session(prompt)
+            return response
+        finally:
+            await self.close_session()
+
+    async def review_changes(self, experiment_slug: str) -> str:
+        """Multi-turn session: review uncommitted or recent changes."""
+        prompt = f"""\
+## Task: review changes for experiment `{experiment_slug}`
+
+### Instructions
+
+1. Run `git diff HEAD~3` (or appropriate range) to see recent changes.
+2. Read the experiment plan at `experiments/{experiment_slug}.md`.
+3. Check:
+   - Do the code changes match what the plan specifies?
+   - Are there any bugs, style issues, or missing pieces?
+   - Is the experiment config in `run_training.py` correct?
+   - Are batch sizes, gradient accumulation, and GPU counts consistent?
+4. If issues are found, fix them and commit.
+5. Print a review summary: approved / changes made / blockers.
+"""
+        try:
+            response = await self.open_session(prompt)
+            return response
+        finally:
+            await self.close_session()
+
+    async def analyze_results(self, results_table: str) -> str:
+        """Analyse evaluation results and update experiment plan."""
+        prompt = f"""\
+The evaluation pipeline has finished. Here are the aggregated benchmark results:
+
+```
+{results_table}
+```
+
+## Your task
+
+1. Analyse the table: which experiments / models perform best on each benchmark?
+2. Note any anomalies (unexpectedly low scores, missing evaluations).
+3. Read the current experiment plans in `experiments/` and update their
+   **Results** and **Conclusions** sections with actual numbers.
+4. Commit updated plans: `git add experiments/ && git commit -m "results: update experiment plans"`.
+5. Suggest next steps (hyper-parameter changes, new experiments, further evaluation).
+6. Print a concise summary with your findings and recommendations.
+"""
+        try:
+            response = await self.open_session(prompt)
+            return response
+        finally:
+            await self.close_session()
