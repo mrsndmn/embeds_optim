@@ -75,7 +75,7 @@ class LlamaLinearProjectionEmbedding(nn.Module):
 
     def forward(self, input_ids: torch.LongTensor) -> torch.Tensor:
         high = self.high_dim_embed(input_ids)
-        low = self.linear(self.low_dim_embed(input_ids).to(high.dtype))
+        low = self.linear(self.low_dim_embed(input_ids)).to(high.dtype)
         return low + high
 
 
