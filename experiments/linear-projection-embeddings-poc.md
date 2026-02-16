@@ -65,8 +65,10 @@ Implement in `scripts/jobs/run_training.py`: define an experiment group (e.g. `l
 
 | checkpoint | arc | hellaswag | mmlu_pro |
 | ---------- | --- | --------- | -------- |
-| (linear_projection) | — | — | — |
-| (baseline embeddings+lm_head) | — | — | — |
+| Llama-3.2-1B_806c0ae6 (linear_projection) | 48.38 | 29.64 | 6.40 |
+| Llama-3.2-1B (original, untrained baseline) | 48.78 | 30.13 | 9.49 |
+| Llama-3.2-3B (original, untrained baseline) | 58.77 | 44.40 | 11.80 |
+| (baseline embeddings+lm_head fine-tune) | — | — | — |
 
 <!-- END GENERATED TABLES -->
 
@@ -74,10 +76,30 @@ Implement in `scripts/jobs/run_training.py`: define an experiment group (e.g. `l
 
 ## Conclusions
 
-(To be filled after runs: whether linear-projection embeddings improve stability or final metrics vs baseline; whether to scale to larger models/datasets.)
+**The linear-projection embedding POC did not improve over the pretrained baseline; it regressed on all three benchmarks.**
+
+| benchmark | linear_projection (fine-tuned) | original 1B (no fine-tune) | delta |
+|-----------|-------------------------------|---------------------------|-------|
+| ARC | 48.38 | 48.78 | −0.40 |
+| HellaSwag | 29.64 | 30.13 | −0.49 |
+| MMLU-Pro | 6.40 | 9.49 | **−3.09** |
+
+Key observations:
+- The most severe drop is on **MMLU-Pro** (−3.09 pts, −33%), which tests factual / reasoning knowledge — suggesting that training on the limited dataset (2048 items, 512 tokens, 500 steps) caused some catastrophic forgetting or that the linear-projection path distorted the embedding space.
+- ARC and HellaSwag losses are small (< 0.5) and could be within noise, but the direction is consistently negative.
+- **Job 2 (baseline embeddings+lm_head fine-tune) evaluation is missing** — without it we cannot tell whether the regression is due to the linear-projection mechanism itself or simply due to fine-tuning on this small dataset. This is a critical gap.
+
+**Recommended next steps:**
+1. **Run Job 2 evaluation** (embeddings+lm_head baseline fine-tune, same data/steps) to isolate the effect of the projection architecture vs. the dataset.
+2. **Reduce forgetting**: use a larger / more diverse dataset (≥ 16k items) or add a KL-divergence regularisation term against the frozen model's logits to prevent catastrophic forgetting.
+3. **Lower the learning rate** for the linear-projection path (or sweep: 1e-4, 5e-4, 1e-3) — the Adam moments on a freshly initialised linear layer can cause large early updates that damage the frozen embedding's learned geometry.
+4. **Zero-init the linear layer**: initialise `linear.weight ≈ 0` (or very small std) so the projection starts as a near-identity perturbation and grows gradually.
+5. If Job 2 also regresses, the problem is the fine-tuning regime, not the projection, and the POC should be retried with better data / regularisation before drawing conclusions about the architecture.
+6. If Job 2 performs on par with baseline and only the linear-projection variant regresses, the architecture or initialisation needs revisiting.
 
 ---
 
 ## Changelog / notes
 
 - YYYY-MM-DD Plan created: POC for linear-projection embeddings (low_dim_emb + linear + high_dim_emb), Llama 1B, limited data, 1 GPU. No tokenizer changes.
+- 2025-02-17 Results updated: linear-projection fine-tune regresses on all benchmarks vs untrained 1B baseline (ARC −0.40, HellaSwag −0.49, MMLU-Pro −3.09). Job 2 (embeddings+lm_head baseline) evaluation still missing. See Conclusions for next steps.
