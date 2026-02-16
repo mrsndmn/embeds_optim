@@ -222,7 +222,7 @@ def main() -> None:
 
             print(f"Saved: {out_path}")
 
-        if len(benchmark_group) > 1:
+        if len(benchmark_group) > 1 and 'full_results' in locals():
             del full_results, results, pipeline, model
 
         del hf_model
