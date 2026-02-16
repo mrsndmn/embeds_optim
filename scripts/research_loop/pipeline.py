@@ -111,7 +111,7 @@ class ResearchPipeline:
                 if failed_job_name:
                     try:
                         logs = ctx.job_tracker.get_logs(
-                            failed_job_name, tail=500,
+                            failed_job_name,
                         )
                     except Exception as exc:
                         logger.warning(

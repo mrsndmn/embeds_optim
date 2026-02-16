@@ -223,12 +223,40 @@ class AgentHelper:
             await self._active_client.disconnect()
             self._active_client = None
 
+    def _display_message(self,msg):
+        """Standardized message display function.
+
+        - UserMessage: "User: <content>"
+        - AssistantMessage: "Claude: <content>"
+        - SystemMessage: ignored
+        - ResultMessage: "Result ended" + cost if available
+        """
+        if isinstance(msg, UserMessage):
+            for block in msg.content:
+                if isinstance(block, TextBlock):
+                    print(f"User: {block.text}")
+        elif isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                if isinstance(block, TextBlock):
+                    print(f"Claude: {block.text}")
+        elif isinstance(msg, SystemMessage):
+            # Ignore system messages
+            pass
+        elif isinstance(msg, ResultMessage):
+            print("Result ended")
+        else:
+            raise ValueError(f"Unknown message type: {type(msg)}")
+        return msg
+
     async def _drain_response(self) -> str:
         """Read all messages from the current session until a ResultMessage."""
         assert self._active_client is not None
         text_parts: List[str] = []
         total_cost = 0.0
+        self._log.info("Draining response…")
         async for message in self._active_client.receive_response():
+            self._log.info("Message: %s", message)
+            self._display_message(message)
             if isinstance(message, AssistantMessage):
                 text_parts.append(_collect_text(message))
             elif isinstance(message, ResultMessage):
