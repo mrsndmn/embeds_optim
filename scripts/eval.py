@@ -138,8 +138,8 @@ def main() -> None:
 
     model_paths = _discover_checkpoints(artifacts_root, model_filter=args.model_filter)
     if not model_paths:
-        print(f"No checkpoints found under {artifacts_root}", file=sys.stderr)
-        sys.exit(1)
+        print(f"No checkpoints found under {artifacts_root} — nothing to evaluate.", file=sys.stderr)
+        sys.exit(0)
 
     if args.dry:
         to_run = 0
