@@ -151,8 +151,14 @@ if __name__ == "__main__":
             _log(f"[DRY] Jobs printed (dry).", output_json)
         else:
             result = client.run_job(payload=payload)
-            launched_jobs.append({"job_desc": job_desc, "result": result})
+            job_name = result.get("job_name") if isinstance(result, dict) else None
+            launched_jobs.append({
+                "job_name": job_name,
+                "job_desc": job_desc,
+                "result": result,
+            })
             _log(f"Job launched. {result}", output_json)
 
     if output_json:
-        print(json.dumps({"launched_jobs": launched_jobs}, ensure_ascii=False, default=str))
+        jobs = [{"job_name": e.get("job_name"), "job_desc": e.get("job_desc")} for e in launched_jobs]
+        print(json.dumps({"jobs": jobs, "launched": len(launched_jobs)}, ensure_ascii=False, default=str))

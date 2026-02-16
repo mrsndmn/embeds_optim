@@ -33,22 +33,24 @@ class EvaluationStage(PipelineStage):
                 output=full_output,
             )
 
-        # 2. Parse launched jobs from JSON stdout
+        # 2. Parse launched jobs from JSON stdout (machine-readable: jobs[] with job_name)
         launched_jobs: List[Dict[str, Any]] = []
+        job_names: List[str] = []
         try:
             data = json.loads(proc.stdout.strip())
-            launched_jobs = data.get("launched_jobs", [])
+            # Prefer "jobs" (same shape as run_training), fallback to "launched_jobs"
+            raw_jobs = data.get("jobs", data.get("launched_jobs", []))
+            for entry in raw_jobs if isinstance(raw_jobs, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                name = entry.get("job_name") or (entry.get("result") or {}).get("job_name")
+                if name:
+                    job_names.append(name)
+                launched_jobs.append(entry)
         except (json.JSONDecodeError, ValueError) as exc:
             ctx.log_action(
                 f"Could not parse evaluation script JSON output: {exc}",
             )
-
-        # Extract job names from results
-        job_names: List[str] = []
-        for entry in launched_jobs:
-            result = entry.get("result", {})
-            if isinstance(result, dict) and "job_name" in result:
-                job_names.append(result["job_name"])
 
         if not job_names:
             # Maybe jobs were already in queue — check in-progress
