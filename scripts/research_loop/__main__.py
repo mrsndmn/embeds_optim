@@ -88,7 +88,10 @@ def build_args() -> argparse.Namespace:
         help="Max seconds to wait for a batch of jobs (default: 86400 = 24h).",
     )
     parser.add_argument(
-        "--max-retries", type=int, default=3,
+        "--max-retries",
+        "--max_retries",
+        type=int,
+        default=3,
         help="Max retry attempts per stage on failure (default: 3).",
     )
 
@@ -115,11 +118,10 @@ def build_args() -> argparse.Namespace:
 
     # Experiment context (required for pipeline; omit for --debug-job)
     parser.add_argument(
-        "experiment_slug",
-        nargs="?",
-        default=None,
-        metavar="EXPERIMENT_SLUG",
-        help="Experiment slug (e.g. linear-projection-embeddings-poc). Required for pipeline; used for experiments/<slug>.md and stages.",
+        "--experiment_slug",
+        "--experiment-slug",
+        required=True,
+        help="Experiment slug. Required for pipeline; used for experiments/<slug>.md and stages.",
     )
     parser.add_argument(
         "--experiment-goal", default="",

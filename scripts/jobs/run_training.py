@@ -1,8 +1,8 @@
 import argparse
 import hashlib
-import sys
+import json
 import os
-from itertools import product
+import sys
 from typing import List, Optional
 
 from mls.manager.job.utils import get_in_progress_jobs, training_job_api_from_profile
@@ -155,6 +155,7 @@ if __name__ == "__main__":
     jobs_planned = 0
     jobs_launched = 0
     jobs_dry = 0
+    launched_jobs: List[dict] = []
 
     experiment_configs = [
         *linear_projection_embeddings_poc_experiments(),
@@ -172,9 +173,10 @@ if __name__ == "__main__":
         experiment_slug = experiment_config["experiment_slug"]
 
         # If the directory already exists, treat as duplicate and skip
+        # artifacts/experiments_in_progress/linear-projection-embeddings-poc/Llama-3.2-1B_806c0ae6
         finished_output_dir = output_dir.replace("/experiments_in_progress/", "/experiments/")
         if os.path.isdir(finished_output_dir) and not args.force:
-            print(f"\033[33mSkipping: matching experiment already exists at:\033[0m {output_dir}")
+            print(f"\033[33mSkipping: matching experiment already exists at:\033[0m {finished_output_dir}")
             continue
         elif os.path.isdir(output_dir) and args.force:
             print(f"\033[35mForce enabled: re-running even though directory exists:\033[0m {output_dir}")
@@ -221,6 +223,13 @@ if __name__ == "__main__":
 
         result = client.run_job(payload=payload)
         jobs_launched += 1
+        job_name = result.get("job_name") if isinstance(result, dict) else None
+        if job_name:
+            launched_jobs.append({
+                "job_name": job_name,
+                "job_desc": job_desc,
+                "output_dir": output_dir,
+            })
         print("result", result)
 
     if args.dry:
@@ -229,3 +238,8 @@ if __name__ == "__main__":
     else:
         print(f"Total jobs planned: {jobs_planned}")
         print(f"Jobs launched: {jobs_launched}")
+
+    # Machine-readable JSON for callers that need to poll these jobs
+    out = {"jobs": launched_jobs, "launched": len(launched_jobs)}
+    print("__TRAINING_JOBS_JSON__")
+    print(json.dumps(out))

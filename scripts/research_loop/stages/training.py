@@ -2,9 +2,31 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+import time
+import json
+from typing import Any, Dict, List, Optional
 
 from ..base import PipelineContext, PipelineStage, StageResult, StageStatus, logger
+
+TRAINING_JOBS_JSON_MARKER = "__TRAINING_JOBS_JSON__"
+
+
+def _parse_launched_jobs_from_output(output: str) -> Optional[List[Dict[str, Any]]]:
+    """Extract machine-readable jobs list from run_training.py output. Returns None if not found."""
+    if TRAINING_JOBS_JSON_MARKER not in output:
+        return None
+    lines = output.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() == TRAINING_JOBS_JSON_MARKER and i + 1 < len(lines):
+            try:
+                data = json.loads(lines[i + 1])
+                jobs = data.get("jobs")
+                if isinstance(jobs, list):
+                    return jobs
+            except (json.JSONDecodeError, TypeError):
+                pass
+            return None
+    return None
 
 
 class TrainingStage(PipelineStage):
@@ -28,17 +50,22 @@ class TrainingStage(PipelineStage):
                 output=full_output,
             )
 
-        # 2. Discover in-progress training jobs (by description pattern)
-        in_progress = ctx.job_tracker.get_in_progress(
-            desc_pattern="*<PROJECT_SLUG>*",
-        )
-        # Exclude evaluation jobs (they contain "Eval")
-        training_jobs = [
-            j for j in in_progress
-            if "Eval " not in j.get("job_desc", "")
-        ]
+        # 2. Get job names to poll: from machine-readable JSON, or fallback to in-progress discovery
+        training_jobs = _parse_launched_jobs_from_output(full_output)
+        if training_jobs is not None:
+            job_names = [j["job_name"] for j in training_jobs if j.get("job_name")]
+        else:
+            time.sleep(60) # wait to avoid race conditions
+            in_progress = ctx.job_tracker.get_in_progress(
+                desc_pattern="*<PROJECT_SLUG>*",
+            )
+            training_jobs = [
+                j for j in in_progress
+                if "Eval " not in j.get("job_desc", "")
+            ]
+            job_names = [j["job_name"] for j in training_jobs]
 
-        if not training_jobs:
+        if not job_names:
             ctx.log_action("No training jobs in progress — nothing to wait for")
             return StageResult(
                 status=StageStatus.SUCCESS,
@@ -46,7 +73,6 @@ class TrainingStage(PipelineStage):
                 output=full_output,
             )
 
-        job_names = [j["job_name"] for j in training_jobs]
         ctx.log_action(f"Tracking {len(job_names)} training job(s): {job_names}")
 
         # 3. Poll until completion
