@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Entry-point for the research loop pipeline.
+
+Can be invoked as:
+    PYTHONPATH=./src python -m scripts.research_loop [OPTIONS]
+    PYTHONPATH=./src python scripts/research_loop.py   [OPTIONS]   (shim)
+
+Debug a specific job (download logs + run agent, no pipeline):
+    PYTHONPATH=./src python -m scripts.research_loop --debug-job <job_id>
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import os
+import sys
+from typing import List
+
+from .agent import AgentHelper
+from .base import PipelineContext, PipelineStage, StageStatus, setup_logging
+from .job_tracker import JobTracker
+from .pipeline import ResearchPipeline
+from .stages import (
+    AnalysisStage,
+    CodingStage,
+    EvaluationStage,
+    ExperimentPlanningStage,
+    HypothesisStage,
+    ResultsStage,
+    ReviewStage,
+    TestingStage,
+    TrainingStage,
+)
+
+logger = logging.getLogger("pipeline")
+
+# ---------------------------------------------------------------------------
+# Full pipeline = all stages in order
+# ---------------------------------------------------------------------------
+
+ALL_STAGES = [
+    "hypothesis",
+    "planning",
+    "coding",
+    "testing",
+    "review",
+    "training",
+    "evaluation",
+    "results",
+    "analysis",
+]
+
+STAGE_MAP = {
+    "hypothesis": HypothesisStage,
+    "planning": ExperimentPlanningStage,
+    "coding": CodingStage,
+    "testing": TestingStage,
+    "review": ReviewStage,
+    "training": TrainingStage,
+    "evaluation": EvaluationStage,
+    "results": ResultsStage,
+    "analysis": AnalysisStage,
+}
+
+
+def build_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Research loop — agentic pipeline for hypothesis generation, "
+            "experiment planning, coding, testing, review, training, "
+            "evaluation, and analysis."
+        ),
+    )
+
+    # MLS / job settings
+    parser.add_argument(
+        "--profile", default="default",
+        help="MLS profile name (default: default).",
+    )
+    parser.add_argument(
+        "--poll-interval", type=int, default=30,
+        help="Seconds between job status polls (default: 30).",
+    )
+    parser.add_argument(
+        "--job-timeout", type=int, default=86400,
+        help="Max seconds to wait for a batch of jobs (default: 86400 = 24h).",
+    )
+    parser.add_argument(
+        "--max-retries", type=int, default=3,
+        help="Max retry attempts per stage on failure (default: 3).",
+    )
+
+    # Stage selection
+    parser.add_argument(
+        "--stages", nargs="+", default=None, metavar="STAGE",
+        choices=ALL_STAGES,
+        help=(
+            "Run only these stages (in the given order). "
+            f"Available: {', '.join(ALL_STAGES)}. "
+            "Default: all stages."
+        ),
+    )
+    parser.add_argument(
+        "--skip", nargs="+", default=[], metavar="STAGE",
+        choices=ALL_STAGES,
+        help="Skip these stages (subtracted from --stages or default list).",
+    )
+    parser.add_argument(
+        "--start-from", default=None, metavar="STAGE",
+        choices=ALL_STAGES,
+        help="Start from this stage (skip all stages before it).",
+    )
+
+    # Experiment context
+    parser.add_argument(
+        "--experiment-goal", default="",
+        help="High-level goal for hypothesis generation (free text).",
+    )
+    parser.add_argument(
+        "--experiment-slug", default=None,
+        help=(
+            "Use this experiment slug (skip hypothesis/planning, "
+            "jump to coding or later)."
+        ),
+    )
+
+    # Debug: run agent on a specific job's logs (no pipeline)
+    parser.add_argument(
+        "--debug-job", metavar="JOB_ID", default=None,
+        help=(
+            "Download logs for this MLS job and run the agent to debug the failure. "
+            "Exits after the debug session (no pipeline stages run)."
+        ),
+    )
+
+    # Misc
+    parser.add_argument(
+        "--verbose", action="store_true", default=True,
+        help="Enable DEBUG-level logging (default: True).",
+    )
+
+    return parser.parse_args()
+
+
+def resolve_stages(args: argparse.Namespace) -> List[PipelineStage]:
+    """Build the ordered list of stages from CLI flags."""
+    names = list(args.stages or ALL_STAGES)
+
+    # --start-from: drop everything before the requested stage
+    if args.start_from:
+        try:
+            idx = names.index(args.start_from)
+            names = names[idx:]
+        except ValueError:
+            pass  # stage not in list, ignore
+
+    # --skip: remove unwanted stages
+    skip_set = set(args.skip)
+    names = [n for n in names if n not in skip_set]
+
+    return [STAGE_MAP[n]() for n in names]
+
+
+async def run_debug_job(args: argparse.Namespace) -> None:
+    """Download job logs and run agent to debug failure (--debug-job)."""
+    setup_logging(verbose=args.verbose)
+    workdir = os.getcwd().replace(
+        "/mnt/virtual_ai0001053-00054_SR004-nfs2/",
+        "/workspace-SR004.nfs2/",
+    )
+    python_executable = sys.executable
+    job_id = args.debug_job
+
+    logger.info("Debug job mode: job_id=%s", job_id)
+    ctx = PipelineContext(
+        workdir=workdir,
+        python_executable=python_executable,
+        profile=args.profile,
+        poll_interval=args.poll_interval,
+        job_timeout=args.job_timeout,
+        max_retries=args.max_retries,
+        experiment_goal=args.experiment_goal,
+    )
+    ctx.job_tracker = JobTracker(profile=args.profile)
+    ctx.agent = AgentHelper(workdir=workdir, python_executable=python_executable)
+
+    try:
+        logger.info("Downloading logs for job %s...", job_id)
+        logs = ctx.job_tracker.get_logs(job_id)
+        logger.info("Downloaded %d bytes of logs", len(logs))
+    except Exception as exc:
+        logger.exception("Failed to download logs for job %s: %s", job_id, exc)
+        sys.exit(1)
+
+    context = (
+        "Debug triggered from CLI: python -m scripts.research_loop --debug-job "  # noqa: E501
+        f"{job_id}. No pipeline stage context available."
+    )
+    try:
+        response = await ctx.agent.debug_failure(
+            stage_name="debug",
+            job_name=job_id,
+            logs=logs,
+            context=context,
+        )
+        logger.info("Agent debug response:\n%s", response)
+    finally:
+        await ctx.agent.close_session()
+
+
+async def async_main() -> None:
+    args = build_args()
+
+    if args.debug_job:
+        await run_debug_job(args)
+        return
+
+    setup_logging(verbose=args.verbose)
+
+    workdir = os.getcwd()
+    workdir = workdir.replace(
+        "/mnt/virtual_ai0001053-00054_SR004-nfs2/",
+        "/workspace-SR004.nfs2/",
+    )
+    python_executable = sys.executable
+
+    logger.info("Research loop starting")
+    logger.info("  workdir:    %s", workdir)
+    logger.info("  python:     %s", python_executable)
+    logger.info("  profile:    %s", args.profile)
+    logger.info("  poll:       %ds", args.poll_interval)
+    logger.info("  timeout:    %ds", args.job_timeout)
+    logger.info("  retries:    %d", args.max_retries)
+
+    ctx = PipelineContext(
+        workdir=workdir,
+        python_executable=python_executable,
+        profile=args.profile,
+        poll_interval=args.poll_interval,
+        job_timeout=args.job_timeout,
+        max_retries=args.max_retries,
+        experiment_goal=args.experiment_goal,
+    )
+    ctx.job_tracker = JobTracker(profile=args.profile)
+    ctx.agent = AgentHelper(workdir=workdir, python_executable=python_executable)
+
+    # If an explicit slug is provided, pre-set it so coding/testing/review
+    # stages can use it without running hypothesis+planning first.
+    if args.experiment_slug:
+        ctx.current_experiment_slug = args.experiment_slug
+
+    stages = resolve_stages(args)
+    stage_names = [s.name for s in stages]
+    logger.info("  stages:     %s", " -> ".join(stage_names))
+
+    pipeline = ResearchPipeline(stages=stages)
+    results = await pipeline.run(ctx)
+
+    # Clean up agent session if left open
+    await ctx.agent.close_session()
+
+    any_failed = any(
+        r.status == StageStatus.FAILED for r in results.values()
+    )
+    if any_failed:
+        logger.error("Pipeline finished with failures")
+        sys.exit(1)
+    else:
+        logger.info("Pipeline finished successfully")
+
+
+def main() -> None:
+    asyncio.run(async_main())
+
+
+if __name__ == "__main__":
+    main()
