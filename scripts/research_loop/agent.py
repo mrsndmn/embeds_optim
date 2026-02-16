@@ -9,6 +9,7 @@ For one-shot tasks (hypothesis generation, result analysis) the simpler
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -22,6 +23,16 @@ from claude_agent_sdk import (
     ResultMessage,
     TextBlock,
     query,
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    CLIConnectionError,
+    ResultMessage,
+    SystemMessage,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
 )
 
 from .base import read_all_experiment_plans
@@ -93,24 +104,24 @@ def _build_options(
         model="sonnet",
         allowed_tools=[
             "Bash", "Read", "Write", "Edit", "Grep", "Glob",
-            "mcp__mls_job__get_job_status",
-            "mcp__mls_job__save_job_logs_to_file",
-            "mcp__mls_job__instance_types",
+            # "mcp__mls_job__get_job_status",
+            # "mcp__mls_job__save_job_logs_to_file",
+            # "mcp__mls_job__instance_types",
         ],
         permission_mode="bypassPermissions",
         cwd=workdir,
-        mcp_servers={
-            "mls_job": {
-                "command": python_executable,
-                "args": [
-                    "-c",
-                    (
-                        "from mls.manager.job.mcp_server import run_mcp_server_stdio; "
-                        "run_mcp_server_stdio()"
-                    ),
-                ],
-            },
-        },
+        # mcp_servers={
+        #     "mls_job": {
+        #         "command": python_executable,
+        #         "args": [
+        #             "-c",
+        #             (
+        #                 "from mls.manager.job.mcp_server import run_mcp_server_stdio; "
+        #                 "run_mcp_server_stdio()"
+        #             ),
+        #         ],
+        #     },
+        # },
     )
 
 
@@ -201,9 +212,10 @@ class AgentHelper:
         )
         self._log.info("Opening multi-turn session…")
         client = ClaudeSDKClient(options=options)
-        await client.connect(prompt=initial_prompt)
+        await client.connect()
         self._active_client = client
-
+        # Send the initial prompt as a user query so the agent responds
+        await client.query(initial_prompt)
         return await self._drain_response()
 
     async def send(self, prompt: str) -> str:
@@ -248,21 +260,61 @@ class AgentHelper:
             raise ValueError(f"Unknown message type: {type(msg)}")
         return msg
 
-    async def _drain_response(self) -> str:
-        """Read all messages from the current session until a ResultMessage."""
+    async def _drain_response(
+        self,
+        timeout_seconds: float = 1800.0,
+        first_message_timeout_seconds: float = 300.0,
+    ) -> str:
+        """Read all messages from the current session until a ResultMessage.
+
+        If the stream never yields any message, raises asyncio.TimeoutError after
+        first_message_timeout_seconds (default 2 min). Once at least one message
+        is received, the full timeout_seconds (default 30 min) applies to the
+        entire drain.
+        """
         assert self._active_client is not None
         text_parts: List[str] = []
         total_cost = 0.0
-        self._log.info("Draining response…")
-        async for message in self._active_client.receive_response():
-            self._log.info("Message: %s", message)
-            self._display_message(message)
-            if isinstance(message, AssistantMessage):
-                text_parts.append(_collect_text(message))
-            elif isinstance(message, ResultMessage):
-                total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
+        first_message_seen = False
 
-        response = "\n".join(text_parts)
+        async def _collect():
+            nonlocal total_cost, first_message_seen
+            self._log.info(
+                "Draining response… (first message timeout=%.0fs, total=%.0fs)",
+                first_message_timeout_seconds, timeout_seconds,
+            )
+            stream = self._active_client.receive_response()
+            while True:
+                try:
+                    if not first_message_seen:
+                        try:
+                            message = await asyncio.wait_for(
+                                stream.__anext__(),
+                                timeout=first_message_timeout_seconds,
+                            )
+                        except asyncio.TimeoutError:
+                            self._log.error(
+                                "No message from agent stream within %.0fs; "
+                                "API may be stuck or unreachable.",
+                                first_message_timeout_seconds,
+                            )
+                            raise
+                        first_message_seen = True
+                        self._log.info("First message received: %s", type(message).__name__)
+                    else:
+                        message = await stream.__anext__()
+                except StopAsyncIteration:
+                    break
+                self._log.info("Message: %s", message)
+                self._display_message(message)
+                if isinstance(message, AssistantMessage):
+                    text_parts.append(_collect_text(message))
+                elif isinstance(message, ResultMessage):
+                    total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
+                    return "\n".join(text_parts)
+            return "\n".join(text_parts)
+
+        response = await asyncio.wait_for(_collect(), timeout=timeout_seconds)
         self._log.info(
             "Agent response received (cost=$%.4f, %d chars)", total_cost, len(response),
         )
