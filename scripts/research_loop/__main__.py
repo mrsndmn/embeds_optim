@@ -4,6 +4,9 @@
 Can be invoked as:
     PYTHONPATH=./src python -m scripts.research_loop [OPTIONS]
     PYTHONPATH=./src python scripts/research_loop.py   [OPTIONS]   (shim)
+
+Debug a specific job (download logs + run agent, no pipeline):
+    PYTHONPATH=./src python -m scripts.research_loop --debug-job <job_id>
 """
 
 from __future__ import annotations
@@ -123,6 +126,15 @@ def build_args() -> argparse.Namespace:
         ),
     )
 
+    # Debug: run agent on a specific job's logs (no pipeline)
+    parser.add_argument(
+        "--debug-job", metavar="JOB_ID", default=None,
+        help=(
+            "Download logs for this MLS job and run the agent to debug the failure. "
+            "Exits after the debug session (no pipeline stages run)."
+        ),
+    )
+
     # Misc
     parser.add_argument(
         "--verbose", action="store_true", default=True,
@@ -151,8 +163,60 @@ def resolve_stages(args: argparse.Namespace) -> List[PipelineStage]:
     return [STAGE_MAP[n]() for n in names]
 
 
+async def run_debug_job(args: argparse.Namespace) -> None:
+    """Download job logs and run agent to debug failure (--debug-job)."""
+    setup_logging(verbose=args.verbose)
+    workdir = os.getcwd().replace(
+        "/mnt/virtual_ai0001053-00054_SR004-nfs2/",
+        "/workspace-SR004.nfs2/",
+    )
+    python_executable = sys.executable
+    job_id = args.debug_job
+
+    logger.info("Debug job mode: job_id=%s", job_id)
+    ctx = PipelineContext(
+        workdir=workdir,
+        python_executable=python_executable,
+        profile=args.profile,
+        poll_interval=args.poll_interval,
+        job_timeout=args.job_timeout,
+        max_retries=args.max_retries,
+        experiment_goal=args.experiment_goal,
+    )
+    ctx.job_tracker = JobTracker(profile=args.profile)
+    ctx.agent = AgentHelper(workdir=workdir, python_executable=python_executable)
+
+    try:
+        logger.info("Downloading logs for job %s...", job_id)
+        logs = ctx.job_tracker.get_logs(job_id)
+        logger.info("Downloaded %d bytes of logs", len(logs))
+    except Exception as exc:
+        logger.exception("Failed to download logs for job %s: %s", job_id, exc)
+        sys.exit(1)
+
+    context = (
+        "Debug triggered from CLI: python -m scripts.research_loop --debug-job "  # noqa: E501
+        f"{job_id}. No pipeline stage context available."
+    )
+    try:
+        response = await ctx.agent.debug_failure(
+            stage_name="debug",
+            job_name=job_id,
+            logs=logs,
+            context=context,
+        )
+        logger.info("Agent debug response:\n%s", response)
+    finally:
+        await ctx.agent.close_session()
+
+
 async def async_main() -> None:
     args = build_args()
+
+    if args.debug_job:
+        await run_debug_job(args)
+        return
+
     setup_logging(verbose=args.verbose)
 
     workdir = os.getcwd()
