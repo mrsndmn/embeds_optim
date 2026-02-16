@@ -512,7 +512,7 @@ Below is the experiment plan. Implement all required code changes.
 ### Instructions
 
 1. Run `git diff HEAD~3` (or appropriate range) to see recent changes.
-2. Read the experiment plan at `experiments/{experiment_slug}.md`.
+2. Read the experiment plan at `./experiments/{experiment_slug}.md`.
 3. Check:
    - Do the code changes match what the plan specifies?
    - Are there any bugs, style issues, or missing pieces?
@@ -527,8 +527,9 @@ Below is the experiment plan. Implement all required code changes.
         finally:
             await self.close_session()
 
-    async def analyze_results(self, results_table: str) -> str:
+    async def analyze_results(self, results_table: str, experiment_slug: str) -> str:
         """Analyse evaluation results and update experiment plan."""
+        experiment_plan_path = f"experiments/{experiment_slug}.md"
         prompt = f"""\
 The evaluation pipeline has finished. Here are the aggregated benchmark results:
 
@@ -536,13 +537,17 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
 {results_table}
 ```
 
+## Experiment plan to update
+
+**Explicit path to the experiment plan file:** `{experiment_plan_path}`
+
 ## Your task
 
 1. Analyse the table: which experiments / models perform best on each benchmark?
 2. Note any anomalies (unexpectedly low scores, missing evaluations).
-3. Read the current experiment plans in `experiments/` and update their
+3. Read and update the experiment plan at `{experiment_plan_path}`: fill in the
    **Results** and **Conclusions** sections with actual numbers.
-4. Commit updated plans: `git add experiments/ && git commit -m "results: update experiment plans"`.
+4. Commit the updated plan: `git add {experiment_plan_path} && git commit -m "results: update {experiment_slug}"`.
 5. Suggest next steps (hyper-parameter changes, new experiments, further evaluation).
 6. Print a concise summary with your findings and recommendations.
 """

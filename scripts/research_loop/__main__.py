@@ -113,17 +113,17 @@ def build_args() -> argparse.Namespace:
         help="Start from this stage (skip all stages before it).",
     )
 
-    # Experiment context
+    # Experiment context (required for pipeline; omit for --debug-job)
+    parser.add_argument(
+        "experiment_slug",
+        nargs="?",
+        default=None,
+        metavar="EXPERIMENT_SLUG",
+        help="Experiment slug (e.g. linear-projection-embeddings-poc). Required for pipeline; used for experiments/<slug>.md and stages.",
+    )
     parser.add_argument(
         "--experiment-goal", default="",
         help="High-level goal for hypothesis generation (free text).",
-    )
-    parser.add_argument(
-        "--experiment-slug", default=None,
-        help=(
-            "Use this experiment slug (skip hypothesis/planning, "
-            "jump to coding or later)."
-        ),
     )
 
     # Debug: run agent on a specific job's logs (no pipeline)
@@ -217,6 +217,10 @@ async def async_main() -> None:
         await run_debug_job(args)
         return
 
+    if not args.experiment_slug:
+        print("error: EXPERIMENT_SLUG is required when not using --debug-job", file=sys.stderr)
+        sys.exit(1)
+
     setup_logging(verbose=args.verbose)
 
     workdir = os.getcwd()
@@ -228,6 +232,7 @@ async def async_main() -> None:
 
     logger.info("Research loop starting")
     logger.info("  workdir:    %s", workdir)
+    logger.info("  experiment: %s", args.experiment_slug)
     logger.info("  python:     %s", python_executable)
     logger.info("  profile:    %s", args.profile)
     logger.info("  poll:       %ds", args.poll_interval)
@@ -246,10 +251,7 @@ async def async_main() -> None:
     ctx.job_tracker = JobTracker(profile=args.profile)
     ctx.agent = AgentHelper(workdir=workdir, python_executable=python_executable)
 
-    # If an explicit slug is provided, pre-set it so coding/testing/review
-    # stages can use it without running hypothesis+planning first.
-    if args.experiment_slug:
-        ctx.current_experiment_slug = args.experiment_slug
+    ctx.current_experiment_slug = args.experiment_slug
 
     stages = resolve_stages(args)
     stage_names = [s.name for s in stages]

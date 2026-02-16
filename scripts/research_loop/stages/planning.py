@@ -52,12 +52,14 @@ class ExperimentPlanningStage(PipelineStage):
             )
             hypothesis_text = ctx.experiment_goal or "(no specific hypothesis)"
 
-        # Determine experiment slug: try to extract from hypothesis output,
-        # or let the agent decide.
-        slug = _extract_first_slug(hypothesis_text)
+        # Use CLI-provided slug if set; otherwise derive from hypothesis output
+        slug = ctx.current_experiment_slug
+        if not slug:
+            slug = _extract_first_slug(hypothesis_text)
         if not slug:
             slug = "experiment-auto"
-        ctx.current_experiment_slug = slug
+        if not ctx.current_experiment_slug:
+            ctx.current_experiment_slug = slug
 
         ctx.log_action(f"Planning experiment with slug: {slug}")
 
