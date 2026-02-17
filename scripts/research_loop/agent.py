@@ -49,7 +49,8 @@ def _langfuse():
         return None
     try:
         return _get_langfuse_client()
-    except Exception:  # noqa: BLE001
+    except Exception as e:
+        logger.error("Error getting Langfuse client: %s", e)
         return None
 
 
@@ -180,6 +181,7 @@ class AgentHelper:
         self.workdir = workdir
         self.python_executable = python_executable
         self._active_client: Optional[ClaudeSDKClient] = None
+        self._session_turn_count = 0  # for Langfuse per-message spans
 
     # -- system prompt construction ----------------------------------------
 
@@ -213,10 +215,11 @@ class AgentHelper:
 
         lf = _langfuse()
         lf_meta = langfuse_context or {}
+        agent_name = lf_meta.get("operation", "oneshot")
         span_ctx = (
             lf.start_as_current_observation(
                 as_type="span",
-                name="research-loop/oneshot",
+                name=f"research-loop/{agent_name}",
                 input=prompt,
                 metadata=lf_meta,
             )
@@ -240,7 +243,8 @@ class AgentHelper:
                         name=_langfuse_trace_name(langfuse_context),
                         metadata=lf_meta,
                     )
-                except Exception:  # noqa: BLE001
+                except Exception as e:
+                    self._log.error("Error updating root span trace: %s", e)
                     pass
             with gen_ctx as gen:
                 async for message in query(prompt=prompt, options=options):
@@ -258,8 +262,9 @@ class AgentHelper:
         if lf is not None:
             try:
                 lf.flush()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:
+                self._log.error("Error flushing Langfuse: %s", e)
+
         self._log.info(
             "One-shot agent done (cost=$%.4f, %d chars)", total_cost, len(response),
         )
@@ -288,10 +293,12 @@ class AgentHelper:
         self._log.info("Opening multi-turn session…")
         lf = _langfuse()
         lf_meta = langfuse_context or {}
+        self._session_turn_count = 0
         session_span = None
         if lf:
+            agent_name = lf_meta.get("operation", "session")
             session_span = lf.start_observation(
-                name="research-loop/session",
+                name=f"research-loop/{agent_name}",
                 input=initial_prompt[:2000],
                 metadata=lf_meta,
             )
@@ -301,8 +308,8 @@ class AgentHelper:
                         name=_langfuse_trace_name(langfuse_context),
                         metadata=lf_meta,
                     )
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as e:
+                    self._log.error("Error updating session span trace: %s", e)
             _session_span_var.set(session_span)
         client = ClaudeSDKClient(options=options)
         await client.connect()
@@ -328,8 +335,8 @@ class AgentHelper:
         if session_span is not None:
             try:
                 session_span.end()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:
+                self._log.error("Error ending session span: %s", e)
             _session_span_var.set(None)
         if self._active_client is not None:
             self._log.info("Closing agent session")
@@ -423,26 +430,19 @@ class AgentHelper:
         response = await asyncio.wait_for(_collect(), timeout=timeout_seconds)
         if session_span is not None:
             try:
-                gen = session_span.start_observation(
-                    name="claude-turn",
-                    as_type="generation",
-                    model="sonnet",
-                    input=prompt[:2000],
-                )
-                gen.update(
+                session_span.update(
                     output=response[:10000],
                     cost_details={"total_cost": total_cost},
                 )
-                gen.end()
-                session_span.update(output=response[:10000])
-            except Exception:  # noqa: BLE001
+            except Exception as e:
+                self._log.error("Error updating session span: %s", e)
                 pass
         lf = _langfuse()
         if lf is not None:
             try:
                 lf.flush()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:
+                self._log.error("Error flushing Langfuse: %s", e)
         self._log.info(
             "Agent response received (cost=$%.4f, %d chars)", total_cost, len(response),
         )
