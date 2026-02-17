@@ -1,4 +1,8 @@
-"""Send pipeline stage results to Telegram via TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID."""
+"""Send pipeline stage results to Telegram via TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
+
+Also provides long-polling getUpdates to receive commands (e.g. /experiment_changes)
+in the configured chat.
+"""
 
 from __future__ import annotations
 
@@ -7,11 +11,14 @@ import logging
 import os
 import urllib.error
 import urllib.request
-from typing import List
+from typing import List, Optional, Tuple
 
 from .base import StageResult, StageStatus
 
 logger = logging.getLogger("pipeline")
+
+# Command to request experiment changes and rerun pipeline
+CMD_EXPERIMENT_CHANGES = "/experiment_changes"
 
 # Telegram message length limit
 TELEGRAM_TEXT_LIMIT = 4096
@@ -80,3 +87,46 @@ def send_stage_notification(stage_name: str, result: StageResult) -> None:
                     )
         except urllib.error.URLError as exc:
             logger.warning("Failed to send Telegram notification: %s", exc)
+
+
+def get_updates(
+    token: str,
+    chat_id: str,
+    offset: int,
+    timeout_sec: int = 30,
+) -> Tuple[int, List[str]]:
+    """Long-poll getUpdates for the given chat_id. Returns (next_offset, list of message texts)."""
+    url = (
+        f"https://api.telegram.org/bot{token}/getUpdates"
+        f"?offset={offset}&timeout={timeout_sec}"
+    )
+    req = urllib.request.Request(url, method="GET")
+    next_offset = offset
+    texts: List[str] = []
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec + 10) as resp:
+            if resp.status != 200:
+                return (next_offset, [])
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, json.JSONDecodeError) as exc:
+        logger.warning("getUpdates failed: %s", exc)
+        return (next_offset, [])
+    for upd in data.get("result", []):
+        next_offset = max(next_offset, upd.get("update_id", 0) + 1)
+        msg = upd.get("message") or upd.get("edited_message")
+        if not msg:
+            continue
+        if str(msg.get("chat", {}).get("id")) != str(chat_id):
+            continue
+        text = (msg.get("text") or "").strip()
+        if text:
+            texts.append(text)
+    return (next_offset, texts)
+
+
+def parse_experiment_changes_command(text: str) -> Optional[str]:
+    """If text is /experiment_changes <description>, return description; else None."""
+    if not text.strip().startswith(CMD_EXPERIMENT_CHANGES):
+        return None
+    rest = text.strip()[len(CMD_EXPERIMENT_CHANGES) :].strip()
+    return rest

@@ -17,7 +17,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 import dotenv
 
@@ -25,6 +25,10 @@ from .agent import AgentHelper, _langfuse
 from .base import PipelineContext, PipelineStage, StageStatus, setup_logging
 from .job_tracker import JobTracker
 from .pipeline import ResearchPipeline
+from .telegram_notify import (
+    get_updates,
+    parse_experiment_changes_command,
+)
 from .stages import (
     AnalysisStage,
     CodingStage,
@@ -176,22 +180,21 @@ def build_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def resolve_stages(args: argparse.Namespace) -> List[PipelineStage]:
-    """Build the ordered list of stages from CLI flags."""
-    names = list(args.stages or DEFAULT_STAGES)
-
-    # --start-from: drop everything before the requested stage
-    if args.start_from:
+def resolve_stages(
+    stage_names: List[str],
+    skip: Optional[List[str]] = None,
+    start_from: Optional[str] = None,
+) -> List[PipelineStage]:
+    """Build the ordered list of stages. start_from skips all stages before it."""
+    names = list(stage_names)
+    if start_from:
         try:
-            idx = names.index(args.start_from)
+            idx = names.index(start_from)
             names = names[idx:]
         except ValueError:
-            pass  # stage not in list, ignore
-
-    # --skip: remove unwanted stages
-    skip_set = set(args.skip)
+            pass
+    skip_set = set(skip or [])
     names = [n for n in names if n not in skip_set]
-
     return [STAGE_MAP[n]() for n in names]
 
 
@@ -298,24 +301,52 @@ async def async_main() -> None:
 
     ctx.current_experiment_slug = args.experiment_slug
 
-    stages = resolve_stages(args)
-    stage_names = [s.name for s in stages]
-    logger.info("  stages:     %s", " -> ".join(stage_names))
+    # First run: apply --start-from and --skip
+    stage_names = list(args.stages or DEFAULT_STAGES)
+    stages = resolve_stages(
+        stage_names,
+        skip=args.skip,
+        start_from=args.start_from,
+    )
+    logger.info("  stages:     %s", " -> ".join([s.name for s in stages]))
 
     pipeline = ResearchPipeline(stages=stages)
     results = await pipeline.run(ctx)
 
-    # Clean up agent session if left open
-    await ctx.agent.close_session()
-
-    any_failed = any(
-        r.status == StageStatus.FAILED for r in results.values()
-    )
-    if any_failed:
-        logger.error("Pipeline finished with failures")
-        sys.exit(1)
-    else:
-        logger.info("Pipeline finished successfully")
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    try:
+        # Telegram configured: poll for /experiment_changes; rerun all DEFAULT_STAGES on command
+        # Prime offset so we only process messages sent after pipeline started
+        offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
+        poll_timeout = 30
+        while True:
+            offset, texts = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
+            for text in texts:
+                desc = parse_experiment_changes_command(text)
+                if desc is None:
+                    continue
+                logger.info("Received /experiment_changes: %s", desc[:200])
+                ctx.experiment_changes = desc
+                ctx.agent.experiment_changes = desc
+                stages_rerun = resolve_stages(
+                    DEFAULT_STAGES,
+                    skip=[],
+                    start_from=None,
+                )
+                logger.info("Rerunning all default stages: %s", " -> ".join([s.name for s in stages_rerun]))
+                pipeline_rerun = ResearchPipeline(stages=stages_rerun)
+                results_rerun = await pipeline_rerun.run(ctx)
+                any_failed = any(
+                    r.status == StageStatus.FAILED for r in results_rerun.values()
+                )
+                if any_failed:
+                    logger.error("Rerun finished with failures")
+                else:
+                    logger.info("Rerun finished successfully")
+            # Continue polling
+    finally:
+        await ctx.agent.close_session()
 
 
 def main() -> None:
