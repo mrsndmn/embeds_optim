@@ -12,3 +12,6 @@ liger-kernel
 tensorboard
 tabulate
 claude-agent-sdk
+
+dotenv
+langfuse

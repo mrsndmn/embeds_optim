@@ -13,6 +13,7 @@ import asyncio
 import logging
 import re
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -21,21 +22,32 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     ResultMessage,
-    TextBlock,
-    query,
-    AssistantMessage,
-    ClaudeAgentOptions,
-    ClaudeSDKClient,
-    CLIConnectionError,
-    ResultMessage,
     SystemMessage,
     TextBlock,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
+    query,
 )
 
 from .base import read_all_experiment_plans
+
+# Optional Langfuse observability (no-op when not installed or LANGFUSE_* not set)
+try:
+    from langfuse import get_client as _get_langfuse_client
+except ImportError:
+    _get_langfuse_client = None  # type: ignore[misc, assignment]
+
+
+def _langfuse():
+    """Return Langfuse client if available; else None. Unconfigured client no-ops."""
+    if _get_langfuse_client is None:
+        return None
+    try:
+        return _get_langfuse_client()
+    except Exception:  # noqa: BLE001
+        return None
+
 
 logger = logging.getLogger("agent")
 
@@ -153,6 +165,8 @@ class AgentHelper:
         self.workdir = workdir
         self.python_executable = python_executable
         self._active_client: Optional[ClaudeSDKClient] = None
+        self._session_trace_span: Any = None  # Langfuse span for multi-turn session
+        self._last_prompt: str = ""  # prompt for current turn (for Langfuse generation)
 
     # -- system prompt construction ----------------------------------------
 
@@ -179,15 +193,40 @@ class AgentHelper:
         self._log.info("Invoking one-shot agent…")
         self._log.debug("Prompt:\n%s", prompt[:500])
 
+        lf = _langfuse()
+        span_ctx = (
+            lf.start_as_current_observation(
+                as_type="span",
+                name="research-loop/oneshot",
+                input=prompt,
+            )
+            if lf else nullcontext()
+        )
+        gen_ctx = (
+            lf.start_as_current_observation(
+                as_type="generation",
+                name="claude-query",
+                model="sonnet",
+                input=prompt,
+            )
+            if lf else nullcontext()
+        )
         text_parts: List[str] = []
         total_cost = 0.0
-        async for message in query(prompt=prompt, options=options):
-            if isinstance(message, AssistantMessage):
-                text_parts.append(_collect_text(message))
-            elif isinstance(message, ResultMessage):
-                total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
+        with span_ctx:
+            with gen_ctx as gen:
+                async for message in query(prompt=prompt, options=options):
+                    if isinstance(message, AssistantMessage):
+                        text_parts.append(_collect_text(message))
+                    elif isinstance(message, ResultMessage):
+                        total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
+                response = "\n".join(text_parts)
+                if gen is not None:
+                    gen.update(
+                        output=response,
+                        cost_details={"total_cost": total_cost},
+                    )
 
-        response = "\n".join(text_parts)
         self._log.info(
             "One-shot agent done (cost=$%.4f, %d chars)", total_cost, len(response),
         )
@@ -211,6 +250,13 @@ class AgentHelper:
             self._system_prompt(full_context),
         )
         self._log.info("Opening multi-turn session…")
+        lf = _langfuse()
+        if lf:
+            self._session_trace_span = lf.start_observation(
+                name="research-loop/session",
+                input=initial_prompt[:2000],
+            )
+        self._last_prompt = initial_prompt
         client = ClaudeSDKClient(options=options)
         await client.connect()
         self._active_client = client
@@ -225,11 +271,18 @@ class AgentHelper:
 
         self._log.info("Sending follow-up to agent…")
         self._log.debug("Follow-up prompt:\n%s", prompt[:500])
+        self._last_prompt = prompt
         await self._active_client.query(prompt)
         return await self._drain_response()
 
     async def close_session(self) -> None:
         """Disconnect the current multi-turn session."""
+        if self._session_trace_span is not None:
+            try:
+                self._session_trace_span.end()
+            except Exception:  # noqa: BLE001
+                pass
+            self._session_trace_span = None
         if self._active_client is not None:
             self._log.info("Closing agent session")
             await self._active_client.disconnect()
@@ -315,6 +368,21 @@ class AgentHelper:
             return "\n".join(text_parts)
 
         response = await asyncio.wait_for(_collect(), timeout=timeout_seconds)
+        if self._session_trace_span is not None:
+            try:
+                gen = self._session_trace_span.start_observation(
+                    name="claude-turn",
+                    as_type="generation",
+                    model="sonnet",
+                    input=self._last_prompt[:2000],
+                )
+                gen.update(
+                    output=response[:10000],
+                    cost_details={"total_cost": total_cost},
+                )
+                gen.end()
+            except Exception:  # noqa: BLE001
+                pass
         self._log.info(
             "Agent response received (cost=$%.4f, %d chars)", total_cost, len(response),
         )

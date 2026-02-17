@@ -16,9 +16,12 @@ import asyncio
 import logging
 import os
 import sys
+from pathlib import Path
 from typing import List
 
-from .agent import AgentHelper
+import dotenv
+
+from .agent import AgentHelper, _langfuse
 from .base import PipelineContext, PipelineStage, StageStatus, setup_logging
 from .job_tracker import JobTracker
 from .pipeline import ResearchPipeline
@@ -276,7 +279,18 @@ async def async_main() -> None:
 
 
 def main() -> None:
+    print("dotenv from", Path(__file__).parent / ".env")
+    dotenv.load_dotenv(dotenv_path=Path(__file__).parent / ".env")
+
     asyncio.run(async_main())
+
+    # Flush Langfuse so short-lived runs send all traces
+    lf = _langfuse()
+    if lf is not None:
+        try:
+            lf.flush()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 if __name__ == "__main__":
