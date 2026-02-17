@@ -196,7 +196,7 @@ class MyTrainer(Trainer):
                 super().save_model(output_dir, _internal_call)
                 break
             except Exception as e:
-                if "No space left on device" in e:
+                if "No space left on device" in str(e):
                     print("Error in saving model", e)
                     time.sleep(300)
                 else:
