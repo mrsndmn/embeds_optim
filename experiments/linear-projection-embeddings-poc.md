@@ -96,11 +96,9 @@ Implement scaled jobs in `scripts/jobs/run_training.py`: define a new experiment
 
 ### Scaled results (Jobs 3–4)
 
-| experiment                           | model                                              | arc   | hellaswag | mmlu  | mmlu_pro |
-|--------------------------------------|----------------------------------------------------|-------|-----------|-------|----------|
-| linear-projection-embeddings-scaled  | Llama-3.2-1B_ft_emb_79810702                       | 50.03 | 29.17     | 36.76 | 9.72     |
-| linear-projection-embeddings-scaled  | Llama-3.2-1B_ft_linear_projection_emb_b72c6372     | 49.80 | 28.09     | 31.39 | 10.28    |
-| original_models                      | Llama-3.2-1B                                       | 48.78 | 30.13     | 40.80 | 9.49     |
+| experiment                           | model | arc | hellaswag | mmlu | mmlu_pro |
+|--------------------------------------|-------|-----|-----------|------|----------|
+| linear-projection-embeddings-scaled  | —     | —   | —         | —    | —        |
 
 <!-- END GENERATED TABLES -->
 
@@ -142,72 +140,21 @@ Implement scaled jobs in `scripts/jobs/run_training.py`: define a new experiment
 
 4. **ARC is the only benchmark where the linear-projection model retains any signal** (23.56 vs 48.78), likely because ARC has shorter, more pattern-matched answers that partially survive even with corrupted embeddings.
 
-### Scaled experiment (Jobs 3–4) conclusions
-
-**The catastrophic collapse seen in the POC (Job 1) did NOT recur at scale.** Both scaled models produce coherent outputs. The linear-projection variant (Job 3) is competitive with plain embeddings (Job 4) but shows a persistent MMLU regression vs the original 1B baseline.
-
-#### Job 4 (baseline embeddings, scaled) vs. original 1B
-
-| benchmark | ft_emb scaled (Job 4) | original 1B | delta |
-|-----------|----------------------|-------------|-------|
-| ARC       | 50.03                | 48.78       | **+1.25** |
-| HellaSwag | 29.17                | 30.13       | −0.96 |
-| MMLU      | 36.76                | 40.80       | **−4.04** |
-| MMLU-Pro  | 9.72                 | 9.49        | **+0.23** |
-
-→ Longer training (10k steps, full dataset) improves ARC but causes meaningful MMLU regression (−4 pts), suggesting the training distribution drifts away from MMLU-style knowledge recall. HellaSwag also slightly regresses.
-
-#### Job 3 (linear-projection embeddings, scaled) vs. original 1B
-
-| benchmark | ft_linear_proj scaled (Job 3) | original 1B | delta |
-|-----------|------------------------------|-------------|-------|
-| ARC       | 49.80                        | 48.78       | **+1.02** |
-| HellaSwag | 28.09                        | 30.13       | **−2.04** |
-| MMLU      | 31.39                        | 40.80       | **−9.41** |
-| MMLU-Pro  | 10.28                        | 9.49        | **+0.79** |
-
-→ The linear-projection model recovers from the POC-level collapse but shows **steeper MMLU regression** than the plain embeddings baseline (−9.4 vs −4.0 pts). HellaSwag also regresses more. However, **MMLU-Pro improves by +0.79 pts** — the only benchmark where the projection variant outperforms both the plain embedding fine-tune and the original baseline.
-
-#### Job 3 vs. Job 4 (linear-projection vs. plain embeddings, both scaled)
-
-| benchmark | ft_linear_proj (Job 3) | ft_emb (Job 4) | delta (proj − emb) |
-|-----------|----------------------|----------------|---------------------|
-| ARC       | 49.80                | 50.03          | −0.23 |
-| HellaSwag | 28.09                | 29.17          | −1.08 |
-| MMLU      | 31.39                | 36.76          | **−5.37** |
-| MMLU-Pro  | 10.28                | 9.72           | **+0.56** |
-
-→ The linear projection adds **+0.56 MMLU-Pro** but costs **−5.37 MMLU** and −1.08 HellaSwag vs plain embedding fine-tuning at the same scale. The net effect is negative overall.
-
-### Key observations (combined POC + Scaled)
-
-1. **Collapse is a training-stability artefact of the POC regime, not an inherent property of the architecture.** At 10k steps / 4 GPU / full data, the linear-projection model no longer collapses (all benchmarks near or above baseline). The likely stabilising factors: longer warm-up, better gradient signal from more data, or implicit near-zero-init behavior in the scaled run.
-
-2. **MMLU regression is the dominant signal at scale and is worse for linear projection.** Both fine-tuning modes regress on MMLU at 10k steps (plain emb: −4 pts, linear proj: −9.4 pts). This suggests catastrophic forgetting of knowledge-recall capacity, exacerbated by the projection path which may interfere with token identity information.
-
-3. **Linear projection shows a consistent MMLU-Pro advantage** (+0.56 vs plain emb, +0.79 vs original 1B). MMLU-Pro tests harder reasoning rather than factual recall, hinting that the projection adds some useful inductive bias for multi-step reasoning but at the cost of simple recall.
-
-4. **HellaSwag consistently regresses at scale** for both modes, suggesting the training data or fine-tuning objective does not align well with commonsense completion tasks.
-
-5. **The architecture is not fundamentally broken** — but the LR / regularisation balance needs improvement to preserve MMLU performance while retaining the MMLU-Pro gains.
+**Scaled experiment (Jobs 3–4) conclusions:** *(to be filled after evaluation)*
 
 **Recommended next steps:**
 
-1. **Reduce training duration or add early stopping on MMLU.** Both scaled models clearly overfit away from MMLU after many steps. Try evaluating at intermediate checkpoints (e.g. 2k, 5k steps) to identify where the MMLU drop begins.
+1. **Zero-init (or near-zero-init) the `linear` layer** (`nn.init.zeros_` or `std=1e-4`). This ensures the projection starts as a null perturbation and grows gradually, preventing the early large-update collapse. This is the highest-priority fix.
 
-2. **Zero-init the `linear` layer explicitly** (`nn.init.zeros_` or `std=1e-4`) and re-run the POC to confirm collapse is fully resolved and to get a clean comparison under the same regime as Jobs 1–2.
+2. **Lower the learning rate** for the linear-projection path specifically (e.g. 1e-4 or 5e-5 instead of the default). Alternatively, use a separate parameter group with a dedicated LR multiplier (0.1×) for `low_dim_embed` + `linear`.
 
-3. **Lower the learning rate** for the linear-projection path specifically (e.g. 1e-4 or 5e-5), or use a separate parameter group with a smaller LR multiplier (0.1×) for `low_dim_embed` + `linear` to reduce MMLU regression.
+3. **Inspect training loss curves** for Job 1 — a loss that drops to near-zero or diverges within the first 50 steps would confirm the collapse hypothesis and help pinpoint the exact step at which degeneration begins.
 
-4. **Add L2 regularisation or weight decay** on the projection parameters to constrain the magnitude of the projection correction and reduce catastrophic forgetting.
+4. **Add an output-norm guard**: clip or scale the `linear(low_dim_embed(ids))` term so its L2 norm does not exceed a fraction (e.g. 10%) of `high_dim_embed(ids)` during the first N steps (warm-up norm clipping).
 
-5. **Add an output-norm guard**: clip or scale the `linear(low_dim_embed(ids))` term so its L2 norm does not exceed a fraction (e.g. 10–20%) of `high_dim_embed(ids)` throughout training.
+5. **Retry the POC** with fixes 1+2 applied before drawing any conclusion about the architecture's merit.
 
-6. **Inspect intermediate checkpoints** (e.g. checkpoint-2000, checkpoint-5000) for the scaled runs to track when MMLU starts dropping — this will guide optimal stopping or LR schedule design.
-
-7. **Ablate `embedding_low_dim`** (64 vs 128 vs 256) once the stability/regularisation fixes are in place — the MMLU-Pro advantage might be sensitive to projection rank.
-
-8. **Consider evaluating on a knowledge-retention probe** (e.g. a held-out MMLU slice not in training distribution) to distinguish forgetting from genuine task adaptation.
+6. **Consider an ablation on `embedding_low_dim`** (64 vs 128 vs 256) only after the collapse issue is resolved.
 
 ---
 
@@ -217,4 +164,3 @@ Implement scaled jobs in `scripts/jobs/run_training.py`: define a new experiment
 - 2025-02-17 Results updated (v1): linear-projection fine-tune regressed on all benchmarks vs untrained 1B baseline (ARC −0.40, HellaSwag −0.49, MMLU-Pro −3.09). Job 2 (embeddings baseline) evaluation was still missing.
 - 2025-02-17 Results updated (v2): Full evaluation now available for both jobs. Job 2 (plain embeddings fine-tune) is neutral-to-positive (+0.39 ARC, +0.10 HellaSwag, +0.23 MMLU-Pro). Job 1 (linear-projection) suffered catastrophic collapse: HellaSwag=0.07, MMLU=0.00, MMLU-Pro=0.07 — near-random scores indicating degenerate model outputs. Root cause: large early updates from freshly-initialised `linear` layer. Top priority fix: zero-init `linear.weight` + lower LR for projection path.
 - 2025-02-17 Scaled experiment added (Jobs 3–4): 4 GPU (`a100.4gpu`), 10k max steps, ~98k token batch (48 seqs × 2048 tokens), no dataset limit. New experiment group `linear-projection-embeddings-scaled` in `run_training.py`. POC artifacts preserved.
-- 2025-02-17 Results updated (v3): Scaled evaluation complete. Linear projection (Job 3) no longer collapses at scale — ARC=49.80, HellaSwag=28.09, MMLU=31.39, MMLU-Pro=10.28. Plain embeddings scaled (Job 4): ARC=50.03, HellaSwag=29.17, MMLU=36.76, MMLU-Pro=9.72. Key finding: MMLU regression at 10k steps (−4 pts plain emb, −9.4 pts linear proj vs original 1B); linear projection shows unique MMLU-Pro advantage (+0.56 vs plain emb, +0.79 vs original). Stability issue from POC resolved at scale. Priority next steps: intermediate checkpoint evaluation, LR reduction for projection path, zero-init linear layer for clean POC re-run.
