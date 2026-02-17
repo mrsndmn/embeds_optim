@@ -616,27 +616,31 @@ Below is the experiment plan. Implement all required code changes.
             await self.close_session()
 
     async def test_changes(self, experiment_slug: str) -> str:
-        """Multi-turn session: run sanity checks on implemented changes."""
+        """Multi-turn session: create pytest tests and run sanity checks on implemented changes."""
         prompt = f"""\
 ## Task: test changes for experiment `{experiment_slug}`
 
 ### Instructions
 
 1. Read the experiment plan at `experiments/{experiment_slug}.md`.
-2. Run a quick syntax / import check:
+2. Create pytest tests in `./tests/` to validate the new code:
+   - Add test modules/files under `./tests/` (e.g. `tests/test_<feature>.py`).
+   - Tests should cover the main behavior added or changed for this experiment (imports, config loading, model/tokenizer building, or key functions).
+   - Use pytest conventions; ensure tests are discoverable (e.g. `test_*.py` or `*_test.py`).
+3. Run the test suite:
    ```bash
-   PYTHONPATH=./src python -c "import my; print('imports OK')"
+   PYTHONPATH=./src pytest ./tests/ -v
    ```
-3. Run the training script in dry-run mode to verify experiment configs:
+4. Run the training script in dry-run mode to verify experiment configs:
    ```bash
    PYTHONPATH=./src python scripts/jobs/run_training.py --dry
    ```
-4. Run the evaluation script in dry-run mode:
+5. Run the evaluation script in dry-run mode:
    ```bash
    PYTHONPATH=./src python scripts/jobs/run_evaluation.py --dry
    ```
-5. If any step fails, fix the code and re-run. Commit fixes.
-6. Print a test summary: what passed, what failed, what was fixed.
+6. If any step fails, fix the code or tests and re-run. Commit fixes (including new tests).
+7. Print a test summary: what passed, what failed, what was fixed, and which tests were added.
 """
         try:
             response = await self.open_session(
