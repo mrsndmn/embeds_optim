@@ -6,6 +6,7 @@ import logging
 from typing import Any, Dict, List
 
 from .base import PipelineContext, PipelineStage, StageResult, StageStatus
+from .telegram_notify import send_stage_notification
 
 logger = logging.getLogger("pipeline")
 
@@ -27,6 +28,8 @@ class ResearchPipeline:
             result = await self._run_stage_with_retries(stage, ctx)
             all_results[stage.name] = result
             ctx.stage_results[stage.name] = result
+
+            send_stage_notification(stage.name, result)
 
             if result.status == StageStatus.FAILED:
                 logger.error(
