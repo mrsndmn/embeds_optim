@@ -1,0 +1,679 @@
+"""
+Tests for the linear-projection embeddings POC experiment.
+
+Covers:
+  - MyLlamaConfig: new fields (embedding_low_dim, use_embedding_linear_projection) and validation
+  - LlamaLinearProjectionEmbedding: forward pass shape / dtype correctness
+  - LlamaModel / MyLlamaForCausalLM: instantiation with and without linear projection
+  - Tied-weights logic: lm_head NOT tied when use_embedding_linear_projection=True
+  - MyTrainingArguments: AVAILABLE_OPTIMIZED_PARAMS includes "embeddings_linear_projection"
+  - run_training.py: linear_projection_embeddings_poc_experiments() returns valid configs
+"""
+
+import hashlib
+
+import pytest
+import torch
+import torch.nn as nn
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _make_small_config(use_linear_projection=False, embedding_low_dim=16):
+    """Return a minimal MyLlamaConfig suitable for CPU tests."""
+    from my.models.llama.configuration_llama import MyLlamaConfig
+
+    return MyLlamaConfig(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=64,
+        use_embedding_linear_projection=use_linear_projection,
+        embedding_low_dim=embedding_low_dim if use_linear_projection else None,
+        rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
+    )
+
+
+# ---------------------------------------------------------------------------
+# configuration_llama.py tests
+# ---------------------------------------------------------------------------
+
+class TestMyLlamaConfig:
+    def test_import(self):
+        from my.models.llama.configuration_llama import MyLlamaConfig  # noqa: F401
+
+    def test_default_values(self):
+        from my.models.llama.configuration_llama import MyLlamaConfig
+
+        cfg = MyLlamaConfig()
+        assert cfg.use_embedding_linear_projection is False
+        assert cfg.embedding_low_dim is None
+
+    def test_linear_projection_fields_stored(self):
+        from my.models.llama.configuration_llama import MyLlamaConfig
+
+        cfg = MyLlamaConfig(use_embedding_linear_projection=True, embedding_low_dim=64)
+        assert cfg.use_embedding_linear_projection is True
+        assert cfg.embedding_low_dim == 64
+
+    def test_linear_projection_requires_low_dim(self):
+        """use_embedding_linear_projection=True without embedding_low_dim must raise."""
+        from my.models.llama.configuration_llama import MyLlamaConfig
+
+        with pytest.raises(ValueError, match="embedding_low_dim"):
+            MyLlamaConfig(use_embedding_linear_projection=True, embedding_low_dim=None)
+
+    def test_linear_projection_zero_low_dim_raises(self):
+        from my.models.llama.configuration_llama import MyLlamaConfig
+
+        with pytest.raises(ValueError, match="embedding_low_dim"):
+            MyLlamaConfig(use_embedding_linear_projection=True, embedding_low_dim=0)
+
+    def test_no_projection_no_requirement(self):
+        """Without linear projection, embedding_low_dim can remain None without error."""
+        from my.models.llama.configuration_llama import MyLlamaConfig
+
+        cfg = MyLlamaConfig(use_embedding_linear_projection=False, embedding_low_dim=None)
+        assert cfg.embedding_low_dim is None
+
+    def test_various_low_dim_values(self):
+        from my.models.llama.configuration_llama import MyLlamaConfig
+
+        for dim in (64, 128, 256):
+            cfg = MyLlamaConfig(use_embedding_linear_projection=True, embedding_low_dim=dim)
+            assert cfg.embedding_low_dim == dim
+
+
+# ---------------------------------------------------------------------------
+# LlamaLinearProjectionEmbedding tests
+# ---------------------------------------------------------------------------
+
+class TestLlamaLinearProjectionEmbedding:
+    def test_import(self):
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding  # noqa: F401
+
+    def _make_module(self, vocab_size=128, embedding_low_dim=16, hidden_size=64):
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding
+
+        return LlamaLinearProjectionEmbedding(
+            high_dim_embed=None,  # creates a fresh high_dim_embed internally
+            vocab_size=vocab_size,
+            embedding_low_dim=embedding_low_dim,
+            hidden_size=hidden_size,
+            padding_idx=0,
+        )
+
+    def test_output_shape(self):
+        module = self._make_module()
+        input_ids = torch.randint(1, 128, (2, 10))
+        out = module(input_ids)
+        assert out.shape == (2, 10, 64), f"Expected (2, 10, 64), got {out.shape}"
+
+    def test_output_dtype_matches_high_dim(self):
+        """Output dtype should match high_dim_embed dtype (float32 by default on CPU)."""
+        module = self._make_module()
+        input_ids = torch.randint(1, 128, (1, 5))
+        out = module(input_ids)
+        # high_dim_embed is float32, so output should be float32
+        assert out.dtype == torch.float32
+
+    def test_forward_is_sum_of_high_and_low(self):
+        """Verify forward = linear(low_dim_embed(ids)) + high_dim_embed(ids)."""
+        module = self._make_module(vocab_size=32, embedding_low_dim=8, hidden_size=16)
+        input_ids = torch.tensor([[3, 7, 11]])
+
+        with torch.no_grad():
+            high = module.high_dim_embed(input_ids)
+            low_proj = module.linear(module.low_dim_embed(input_ids)).to(high.dtype)
+            expected = low_proj + high
+            got = module(input_ids)
+
+        assert torch.allclose(got, expected), "Forward output does not match expected sum"
+
+    def test_sub_modules_exist(self):
+        module = self._make_module()
+        assert hasattr(module, "high_dim_embed"), "Missing high_dim_embed"
+        assert hasattr(module, "low_dim_embed"), "Missing low_dim_embed"
+        assert hasattr(module, "linear"), "Missing linear"
+
+    def test_high_dim_passed_in_is_used(self):
+        """When high_dim_embed is provided, the module should use it (not create a new one)."""
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding
+
+        existing = nn.Embedding(128, 64, padding_idx=0)
+        module = LlamaLinearProjectionEmbedding(
+            high_dim_embed=existing,
+            vocab_size=128,
+            embedding_low_dim=16,
+            hidden_size=64,
+            padding_idx=0,
+        )
+        assert module.high_dim_embed is existing
+
+    def test_low_dim_shape(self):
+        module = self._make_module(vocab_size=50, embedding_low_dim=8, hidden_size=32)
+        assert module.low_dim_embed.weight.shape == (50, 8)
+
+    def test_linear_shape(self):
+        module = self._make_module(vocab_size=50, embedding_low_dim=8, hidden_size=32)
+        assert module.linear.weight.shape == (32, 8)
+
+    def test_requires_grad_default(self):
+        """By default all sub-parameters should require grad (freshly created module)."""
+        module = self._make_module()
+        for name, p in module.named_parameters():
+            assert p.requires_grad, f"Parameter {name} should require grad by default"
+
+
+# ---------------------------------------------------------------------------
+# LlamaModel instantiation tests (no GPU / no checkpoint needed)
+# ---------------------------------------------------------------------------
+
+class TestLlamaModelLinearProjection:
+    def test_embed_tokens_type_standard(self):
+        """Without use_embedding_linear_projection, embed_tokens is a plain nn.Embedding."""
+        from my.models.llama.modeling_llama import LlamaModel
+
+        cfg = _make_small_config(use_linear_projection=False)
+        model = LlamaModel(cfg)
+        assert isinstance(model.embed_tokens, nn.Embedding), (
+            f"Expected nn.Embedding, got {type(model.embed_tokens)}"
+        )
+
+    def test_embed_tokens_type_linear_projection(self):
+        """With use_embedding_linear_projection, embed_tokens is LlamaLinearProjectionEmbedding."""
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding, LlamaModel
+
+        cfg = _make_small_config(use_linear_projection=True, embedding_low_dim=16)
+        model = LlamaModel(cfg)
+        assert isinstance(model.embed_tokens, LlamaLinearProjectionEmbedding), (
+            f"Expected LlamaLinearProjectionEmbedding, got {type(model.embed_tokens)}"
+        )
+
+    def test_model_forward_standard(self):
+        from my.models.llama.modeling_llama import LlamaModel
+
+        cfg = _make_small_config(use_linear_projection=False)
+        model = LlamaModel(cfg)
+        model.eval()
+        input_ids = torch.randint(1, 128, (1, 8))
+        with torch.no_grad():
+            out = model(input_ids=input_ids)
+        assert out.last_hidden_state.shape == (1, 8, 64)
+
+    def test_model_forward_linear_projection(self):
+        from my.models.llama.modeling_llama import LlamaModel
+
+        cfg = _make_small_config(use_linear_projection=True, embedding_low_dim=16)
+        model = LlamaModel(cfg)
+        model.eval()
+        input_ids = torch.randint(1, 128, (1, 8))
+        with torch.no_grad():
+            out = model(input_ids=input_ids)
+        assert out.last_hidden_state.shape == (1, 8, 64)
+
+
+# ---------------------------------------------------------------------------
+# MyLlamaForCausalLM tied-weights tests
+# ---------------------------------------------------------------------------
+
+class TestMyLlamaForCausalLMTiedWeights:
+    def test_tied_weights_standard(self):
+        """Without linear projection, _tied_weights_keys should map lm_head to embed_tokens."""
+        from my.models.llama.modeling_llama import MyLlamaForCausalLM
+
+        cfg = _make_small_config(use_linear_projection=False)
+        model = MyLlamaForCausalLM(cfg)
+        keys = model._tied_weights_keys
+        # keys should be a non-empty dict/mapping
+        assert keys, "Expected _tied_weights_keys to be non-empty for standard config"
+        assert "lm_head.weight" in keys
+
+    def test_tied_weights_linear_projection(self):
+        """With linear projection, _tied_weights_keys should be empty (no tying)."""
+        from my.models.llama.modeling_llama import MyLlamaForCausalLM
+
+        cfg = _make_small_config(use_linear_projection=True, embedding_low_dim=16)
+        model = MyLlamaForCausalLM(cfg)
+        keys = model._tied_weights_keys
+        assert not keys, f"Expected empty _tied_weights_keys with linear projection, got: {keys}"
+
+    def test_causal_lm_forward_linear_projection(self):
+        from my.models.llama.modeling_llama import MyLlamaForCausalLM
+
+        cfg = _make_small_config(use_linear_projection=True, embedding_low_dim=16)
+        model = MyLlamaForCausalLM(cfg)
+        model.eval()
+        input_ids = torch.randint(1, 128, (1, 8))
+        with torch.no_grad():
+            out = model(input_ids=input_ids, logits_to_keep=8)
+        assert out.logits is not None
+        assert out.logits.shape == (1, 8, 128)
+
+    def test_causal_lm_forward_standard(self):
+        from my.models.llama.modeling_llama import MyLlamaForCausalLM
+
+        cfg = _make_small_config(use_linear_projection=False)
+        model = MyLlamaForCausalLM(cfg)
+        model.eval()
+        input_ids = torch.randint(1, 128, (1, 8))
+        with torch.no_grad():
+            out = model(input_ids=input_ids, logits_to_keep=8)
+        assert out.logits is not None
+        assert out.logits.shape == (1, 8, 128)
+
+
+# ---------------------------------------------------------------------------
+# Trainer arguments tests
+# ---------------------------------------------------------------------------
+
+class TestTrainerArguments:
+    def test_available_optimized_params_import(self):
+        from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS  # noqa: F401
+
+    def test_embeddings_linear_projection_in_available(self):
+        from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS
+
+        assert "embeddings_linear_projection" in AVAILABLE_OPTIMIZED_PARAMS, (
+            f"'embeddings_linear_projection' missing from AVAILABLE_OPTIMIZED_PARAMS: {AVAILABLE_OPTIMIZED_PARAMS}"
+        )
+
+    def test_all_expected_modes_present(self):
+        from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS
+
+        expected = {"full", "lora", "embeddings", "lm_head", "embeddings_lm_head", "embeddings_linear_projection"}
+        missing = expected - set(AVAILABLE_OPTIMIZED_PARAMS)
+        assert not missing, f"Missing modes: {missing}"
+
+    def test_embedding_low_dim_default(self):
+        """MyTrainingArguments should have embedding_low_dim with default 128."""
+        from my.trainer.arguments import MyTrainingArguments
+
+        # Use minimal required arg
+        args = MyTrainingArguments(output_dir="/tmp/test_run")
+        assert hasattr(args, "embedding_low_dim"), "MyTrainingArguments missing embedding_low_dim"
+        assert args.embedding_low_dim == 128, f"Expected default 128, got {args.embedding_low_dim}"
+
+    def test_optimized_params_default(self):
+        from my.trainer.arguments import MyTrainingArguments
+
+        args = MyTrainingArguments(output_dir="/tmp/test_run")
+        assert args.optimized_params == "full"
+
+
+# ---------------------------------------------------------------------------
+# run_training.py experiment config tests
+# ---------------------------------------------------------------------------
+
+class TestRunTrainingExperimentConfigs:
+    def test_function_importable(self):
+        import importlib, sys
+        # Make scripts importable by adding scripts/jobs to path temporarily
+        import sys as _sys
+        import os
+
+        scripts_jobs = os.path.join(os.path.dirname(__file__), "..", "scripts", "jobs")
+        scripts_jobs = os.path.abspath(scripts_jobs)
+
+        # We import the function directly without executing __main__
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "run_training",
+            os.path.join(scripts_jobs, "run_training.py"),
+        )
+        module = importlib.util.module_from_spec(spec)
+        # We need to stub out mls to avoid import errors
+        _stub_mls_if_needed()
+        spec.loader.exec_module(module)
+        assert hasattr(module, "linear_projection_embeddings_poc_experiments")
+
+    def test_returns_two_configs(self):
+        fn = _load_run_training_fn()
+        configs = fn()
+        assert len(configs) == 2, f"Expected 2 experiment configs, got {len(configs)}"
+
+    def test_config_keys_present(self):
+        fn = _load_run_training_fn()
+        configs = fn()
+        required_keys = {"args", "output_dir", "description", "cmd_hash", "instance_type", "experiment_slug"}
+        for i, cfg in enumerate(configs):
+            missing = required_keys - set(cfg.keys())
+            assert not missing, f"Config {i} missing keys: {missing}"
+
+    def test_linear_projection_config_has_correct_params(self):
+        fn = _load_run_training_fn()
+        configs = fn()
+        lp_cfg = next((c for c in configs if "embeddings_linear_projection" in c["args"]), None)
+        assert lp_cfg is not None, "No config with 'embeddings_linear_projection' found"
+        assert "--embedding_low_dim 128" in lp_cfg["args"]
+        assert "--max_steps 500" in lp_cfg["args"]
+        assert "--limit_dataset_items 2048" in lp_cfg["args"]
+
+    def test_baseline_config_has_embeddings_param(self):
+        fn = _load_run_training_fn()
+        configs = fn()
+        base_cfg = next((c for c in configs if "embeddings_linear_projection" not in c["args"]), None)
+        assert base_cfg is not None, "No baseline (embeddings) config found"
+        assert "--optimized_params embeddings" in base_cfg["args"]
+
+    def test_output_dirs_are_distinct(self):
+        fn = _load_run_training_fn()
+        configs = fn()
+        dirs = [c["output_dir"] for c in configs]
+        assert len(set(dirs)) == len(dirs), f"Duplicate output_dirs detected: {dirs}"
+
+    def test_output_dirs_under_experiments_in_progress(self):
+        fn = _load_run_training_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "experiments_in_progress" in cfg["output_dir"], (
+                f"output_dir should be under experiments_in_progress: {cfg['output_dir']}"
+            )
+
+    def test_output_dirs_under_experiment_group(self):
+        fn = _load_run_training_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "linear-projection-embeddings-poc" in cfg["output_dir"]
+
+    def test_cmd_hash_is_8_chars(self):
+        fn = _load_run_training_fn()
+        configs = fn()
+        for cfg in configs:
+            assert len(cfg["cmd_hash"]) == 8, f"Expected 8-char hash, got '{cfg['cmd_hash']}'"
+
+    def test_cmd_hash_is_deterministic(self):
+        """Calling the function twice should produce the same hashes."""
+        fn = _load_run_training_fn()
+        configs1 = fn()
+        configs2 = fn()
+        for c1, c2 in zip(configs1, configs2):
+            assert c1["cmd_hash"] == c2["cmd_hash"]
+
+    def test_instance_type(self):
+        fn = _load_run_training_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg["instance_type"] == "a100.1gpu"
+
+    def test_total_batch_size(self):
+        """Verify per_device * grad_accum * num_gpus = total_batch_size."""
+        fn = _load_run_training_fn()
+        configs = fn()
+        for cfg in configs:
+            args = cfg["args"]
+            per_device = _extract_int(args, "--per_device_train_batch_size", default=2)
+            grad_accum = _extract_int(args, "--gradient_accumulation_steps", default=8)
+            # num_gpus=1 from instance_type a100.1gpu
+            total = per_device * grad_accum * 1
+            assert total == 16, f"Expected total_batch_size=16, got {total} (args: {args})"
+
+
+# ---------------------------------------------------------------------------
+# run_evaluation.py helper function tests
+# ---------------------------------------------------------------------------
+
+class TestRunEvaluationHelpers:
+    def test_checkpoint_step_normal(self):
+        from pathlib import Path
+        fn = _load_checkpoint_step_fn()
+        assert fn(Path("checkpoint-1000")) == 1000
+        assert fn(Path("checkpoint-500")) == 500
+
+    def test_checkpoint_step_non_checkpoint(self):
+        from pathlib import Path
+        fn = _load_checkpoint_step_fn()
+        assert fn(Path("some-other-dir")) == -1
+
+    def test_checkpoint_step_malformed(self):
+        from pathlib import Path
+        fn = _load_checkpoint_step_fn()
+        assert fn(Path("checkpoint-abc")) == -1
+
+    def test_filter_to_last_checkpoints_keeps_highest(self):
+        from pathlib import Path
+        fn_step = _load_checkpoint_step_fn()
+        fn_filter = _load_filter_fn()
+
+        # Simulate two checkpoints in the same parent
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as tmpdir:
+            parent = Path(tmpdir) / "model_abc"
+            parent.mkdir()
+            (parent / "checkpoint-100").mkdir()
+            (parent / "checkpoint-500").mkdir()
+            checkpoints = [
+                (parent / "checkpoint-100").resolve(),
+                (parent / "checkpoint-500").resolve(),
+            ]
+            result = fn_filter(checkpoints)
+            assert len(result) == 1
+            assert result[0].name == "checkpoint-500"
+
+    def test_filter_to_last_checkpoints_different_parents(self):
+        from pathlib import Path
+        fn_filter = _load_filter_fn()
+
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = Path(tmpdir) / "modelA"
+            p2 = Path(tmpdir) / "modelB"
+            p1.mkdir()
+            p2.mkdir()
+            (p1 / "checkpoint-200").mkdir()
+            (p2 / "checkpoint-300").mkdir()
+            checkpoints = [
+                (p1 / "checkpoint-200").resolve(),
+                (p2 / "checkpoint-300").resolve(),
+            ]
+            result = fn_filter(checkpoints)
+            assert len(result) == 2
+
+    def test_discover_checkpoints_empty_dir(self):
+        import tempfile
+        from pathlib import Path
+        fn = _load_discover_checkpoints_fn()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = fn(Path(tmpdir))
+        assert result == []
+
+    def test_discover_checkpoints_finds_valid(self):
+        import tempfile
+        from pathlib import Path
+        fn = _load_discover_checkpoints_fn()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ckpt = Path(tmpdir) / "model" / "checkpoint-100"
+            ckpt.mkdir(parents=True)
+            (ckpt / "config.json").write_text("{}")
+            result = fn(Path(tmpdir))
+        assert len(result) == 1
+        assert result[0].name == "checkpoint-100"
+
+    def test_discover_checkpoints_skips_without_config(self):
+        import tempfile
+        from pathlib import Path
+        fn = _load_discover_checkpoints_fn()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ckpt = Path(tmpdir) / "model" / "checkpoint-100"
+            ckpt.mkdir(parents=True)
+            # No config.json
+            result = fn(Path(tmpdir))
+        assert result == []
+
+    def test_discover_checkpoints_model_filter(self):
+        import tempfile
+        from pathlib import Path
+        fn = _load_discover_checkpoints_fn()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ckpt_a = Path(tmpdir) / "modelA" / "checkpoint-100"
+            ckpt_b = Path(tmpdir) / "modelB" / "checkpoint-200"
+            ckpt_a.mkdir(parents=True)
+            ckpt_b.mkdir(parents=True)
+            (ckpt_a / "config.json").write_text("{}")
+            (ckpt_b / "config.json").write_text("{}")
+            result = fn(Path(tmpdir), model_filter="modelA")
+        assert len(result) == 1
+        assert "modelA" in str(result[0])
+
+
+# ---------------------------------------------------------------------------
+# Integration: build_model_tokenizer param-count sanity (no GPU, no checkpoint)
+# ---------------------------------------------------------------------------
+
+class TestBuildModelTokenizerParams:
+    """Verify that trainable parameter counts are correct without a real checkpoint.
+
+    We test the freeze/unfreeze logic by constructing a tiny model and calling
+    the relevant code paths directly (without from_pretrained).
+    """
+
+    def _build_linear_projection_setup(self, embedding_low_dim=16):
+        """Replicate the embeddings_linear_projection code path from build_model_tokenizer."""
+        import torch.nn as nn
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding, MyLlamaForCausalLM
+
+        cfg = _make_small_config(use_linear_projection=False)
+        model = MyLlamaForCausalLM(cfg)
+
+        # Freeze everything
+        for p in model.parameters():
+            p.requires_grad = False
+
+        # Replace embed_tokens
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=cfg.vocab_size,
+            embedding_low_dim=embedding_low_dim,
+            hidden_size=cfg.hidden_size,
+            padding_idx=cfg.pad_token_id,
+        )
+        model.model.embed_tokens = composite
+
+        # high_dim_embed remains frozen (as we called freeze_model before replacing)
+        # Unfreeze low_dim_embed and linear
+        for p in composite.low_dim_embed.parameters():
+            p.requires_grad = True
+        for p in composite.linear.parameters():
+            p.requires_grad = True
+
+        return model, composite, cfg, embedding_low_dim
+
+    def test_only_low_dim_and_linear_are_trainable(self):
+        model, composite, cfg, embedding_low_dim = self._build_linear_projection_setup()
+
+        trainable = {n for n, p in model.named_parameters() if p.requires_grad}
+        # All trainable params should belong to composite.low_dim_embed or composite.linear
+        for name in trainable:
+            assert "low_dim_embed" in name or "linear" in name, (
+                f"Unexpected trainable parameter: {name}"
+            )
+
+    def test_high_dim_embed_is_frozen(self):
+        model, composite, cfg, embedding_low_dim = self._build_linear_projection_setup()
+        for p in composite.high_dim_embed.parameters():
+            assert not p.requires_grad, "high_dim_embed should be frozen"
+
+    def test_trainable_param_count(self):
+        vocab_size = 128
+        hidden_size = 64
+        embedding_low_dim = 16
+
+        model, composite, cfg, _ = self._build_linear_projection_setup(embedding_low_dim)
+        n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+        expected_low_dim = vocab_size * embedding_low_dim  # low_dim_embed.weight
+        expected_linear = embedding_low_dim * hidden_size  # linear.weight (no bias by default)
+        expected_linear_bias = hidden_size  # linear.bias
+        expected = expected_low_dim + expected_linear + expected_linear_bias
+
+        assert n_trainable == expected, (
+            f"Expected {expected} trainable params, got {n_trainable}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Utility: import helpers for scripts (avoids __main__ execution)
+# ---------------------------------------------------------------------------
+
+def _stub_mls_if_needed():
+    """Stub the mls module so run_training.py can be imported without it installed."""
+    import sys
+    if "mls" not in sys.modules:
+        from unittest.mock import MagicMock
+        sys.modules["mls"] = MagicMock()
+        sys.modules["mls.manager"] = MagicMock()
+        sys.modules["mls.manager.job"] = MagicMock()
+        sys.modules["mls.manager.job.utils"] = MagicMock()
+
+
+def _load_run_training_module():
+    import importlib.util, os, sys
+
+    _stub_mls_if_needed()
+
+    scripts_jobs = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "scripts", "jobs")
+    )
+    spec = importlib.util.spec_from_file_location(
+        "run_training",
+        os.path.join(scripts_jobs, "run_training.py"),
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_run_training_fn():
+    module = _load_run_training_module()
+    return module.linear_projection_embeddings_poc_experiments
+
+
+def _load_run_evaluation_module():
+    import importlib.util, os, sys
+
+    _stub_mls_if_needed()
+
+    scripts_jobs = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "scripts", "jobs")
+    )
+    spec = importlib.util.spec_from_file_location(
+        "run_evaluation",
+        os.path.join(scripts_jobs, "run_evaluation.py"),
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_checkpoint_step_fn():
+    return _load_run_evaluation_module()._checkpoint_step
+
+
+def _load_filter_fn():
+    return _load_run_evaluation_module()._filter_to_last_checkpoints
+
+
+def _load_discover_checkpoints_fn():
+    return _load_run_evaluation_module()._discover_checkpoints
+
+
+def _extract_int(args_str: str, flag: str, default: int) -> int:
+    """Parse integer value for a CLI flag from an args string."""
+    parts = args_str.split()
+    for i, part in enumerate(parts):
+        if part == flag and i + 1 < len(parts):
+            try:
+                return int(parts[i + 1])
+            except ValueError:
+                pass
+    return default
