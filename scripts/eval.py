@@ -59,6 +59,30 @@ def _check_checkpoint(path: Path) -> Path:
     return resolved
 
 
+def _checkpoint_step(path: Path) -> int:
+    """Extract step number from checkpoint dir name (e.g. checkpoint-1000 -> 1000)."""
+    name = path.name
+    if name.startswith("checkpoint-"):
+        try:
+            return int(name.split("-", 1)[1])
+        except ValueError:
+            pass
+    return -1
+
+
+def _filter_to_last_checkpoints(checkpoints: list[Path]) -> list[Path]:
+    """Keep only the checkpoint with the highest step per model directory (same parent)."""
+    if not checkpoints:
+        return checkpoints
+    by_parent: dict[Path, Path] = {}
+    for p in checkpoints:
+        parent = p.parent
+        step = _checkpoint_step(p)
+        if parent not in by_parent or step > _checkpoint_step(by_parent[parent]):
+            by_parent[parent] = p
+    return sorted(by_parent.values())
+
+
 def _discover_checkpoints(root: Path, model_filter=None) -> list[Path]:
     """Traverse directory tree under root and collect all checkpoint dirs (checkpoint-* with config.json)."""
     checkpoints = []
@@ -111,7 +135,12 @@ def main() -> None:
         "--checkpoint",
         default=None,
         metavar="PATH",
-        help="Evaluate only this checkpoint directory. If not set, discover all checkpoints under artifacts.",
+        help="Evaluate only this checkpoint directory. If not set, discover checkpoints under artifacts.",
+    )
+    parser.add_argument(
+        "--all_checkpoints",
+        action="store_true",
+        help="Evaluate all discovered checkpoints. Default: only the latest checkpoint per model (highest step).",
     )
 
     parser.add_argument(
@@ -147,6 +176,8 @@ def main() -> None:
         else:
             artifacts_root = Path("artifacts/experiments").resolve()
         model_paths = _discover_checkpoints(artifacts_root, model_filter=args.model_filter)
+        if not args.all_checkpoints:
+            model_paths = _filter_to_last_checkpoints(model_paths)
 
     if not model_paths:
         print(f"No checkpoints found under {artifacts_root} — nothing to evaluate.", file=sys.stderr)
