@@ -265,12 +265,25 @@ def _build_options(
 
 
 def _collect_text(message: Any) -> str:
-    """Extract text blocks from an AssistantMessage."""
+    """Extract text blocks from an AssistantMessage; include tool calls without outputs.
+
+    Tool arguments are included for all tools except Write (to avoid large content).
+    """
     parts: List[str] = []
     if isinstance(message, AssistantMessage):
         for block in message.content:
             if isinstance(block, TextBlock):
                 parts.append(block.text)
+            elif isinstance(block, ToolUseBlock):
+                name = getattr(block, "name", "?")
+                inp = getattr(block, "input", None) or {}
+                if name == "Write" or not inp:
+                    parts.append(f"[Tool: {name}]")
+                else:
+                    args_str = repr(inp)
+                    if len(args_str) > 100:
+                        args_str = args_str[:97] + "..."
+                    parts.append(f"[Tool: {name}] {args_str}")
     return "\n".join(parts)
 
 
@@ -337,6 +350,41 @@ def _message_to_langfuse_payload(msg: Any) -> Dict[str, Any]:
             "total_cost_usd": getattr(msg, "total_cost_usd", None),
         }
     return {"message_type": type(msg).__name__}
+
+
+def _usage_from_result_message(msg: Any) -> Optional[Dict[str, int]]:
+    """Extract token usage from ResultMessage for Langfuse and logging.
+
+    Returns dict with 'input' and 'output' keys (token counts), or None if unavailable.
+    """
+    if not isinstance(msg, ResultMessage):
+        return None
+    raw = getattr(msg, "usage", None)
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        inp = raw.get("input_tokens") or raw.get("input")
+        out = raw.get("output_tokens") or raw.get("output")
+    else:
+        inp = getattr(raw, "input_tokens", None) or getattr(raw, "input", None)
+        out = getattr(raw, "output_tokens", None) or getattr(raw, "output", None)
+    if inp is None and out is None:
+        return None
+    return {"input": int(inp) if inp is not None else 0, "output": int(out) if out is not None else 0}
+
+
+def _format_usage_log(usage: Optional[Dict[str, int]]) -> str:
+    """Format usage dict for log output."""
+    if not usage:
+        return "tokens=n/a"
+    parts = []
+    if usage.get("input") is not None:
+        parts.append(f"in={usage['input']}")
+    if usage.get("output") is not None:
+        parts.append(f"out={usage['output']}")
+    if parts:
+        return "tokens(" + ", ".join(parts) + ")"
+    return "tokens=n/a"
 
 
 def _iter_blocks(messages: List[Any]):
@@ -426,6 +474,7 @@ class AgentHelper:
         text_parts: List[str] = []
         oneshot_messages: List[Any] = []
         total_cost = 0.0
+        usage_details: Optional[Dict[str, int]] = None
         with span_ctx as root_span:
             if root_span is not None and lf_meta:
                 try:
@@ -443,11 +492,13 @@ class AgentHelper:
                         text_parts.append(_collect_text(message))
                     elif isinstance(message, ResultMessage):
                         total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
+                        usage_details = _usage_from_result_message(message)
                 response = "\n".join(text_parts)
                 if gen is not None:
                     gen.update(
                         output=response,
                         cost_details={"total_cost": total_cost},
+                        usage_details=usage_details,
                     )
             if root_span is not None and oneshot_messages:
                 try:
@@ -501,7 +552,10 @@ class AgentHelper:
                 self._log.error("Error flushing Langfuse: %s", e)
 
         self._log.info(
-            "One-shot agent done (cost=$%.4f, %d chars)", total_cost, len(response),
+            "One-shot agent done (cost=$%.4f, %s, %d chars)",
+            total_cost,
+            _format_usage_log(usage_details),
+            len(response),
         )
         return response
 
@@ -627,12 +681,13 @@ class AgentHelper:
         text_parts: List[str] = []
         all_messages: List[Any] = []
         total_cost = 0.0
+        usage_details: Optional[Dict[str, int]] = None
         first_message_seen = False
 
         message_index = 0
 
         async def _collect():
-            nonlocal total_cost, first_message_seen, message_index
+            nonlocal total_cost, usage_details, first_message_seen, message_index
             self._log.info(
                 "Draining response… (first message timeout=%.0fs, total=%.0fs)",
                 first_message_timeout_seconds, timeout_seconds,
@@ -673,6 +728,7 @@ class AgentHelper:
                     text_parts.append(_collect_text(message))
                 elif isinstance(message, ResultMessage):
                     total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
+                    usage_details = _usage_from_result_message(message)
                     return "\n".join(text_parts)
             return "\n".join(text_parts)
 
@@ -698,6 +754,7 @@ class AgentHelper:
                 gen_span.update(
                     output=response[:10000],
                     cost_details={"total_cost": total_cost},
+                    usage_details=usage_details,
                 )
                 gen_span.end()
                 # Tool spans: start on ToolUseBlock, end on ToolResultBlock
@@ -755,7 +812,10 @@ class AgentHelper:
             except Exception as e:
                 self._log.error("Error flushing Langfuse: %s", e)
         self._log.info(
-            "Agent response received (cost=$%.4f, %d chars)", total_cost, len(response),
+            "Agent response received (cost=$%.4f, %s, %d chars)",
+            total_cost,
+            _format_usage_log(usage_details),
+            len(response),
         )
         self._log.debug("Response:\n%s", response[:1000])
         return response
