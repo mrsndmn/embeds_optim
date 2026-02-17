@@ -42,7 +42,7 @@ Test whether the **linear projection trick** for embeddings (successful in promp
 - **`src/my/trainer/arguments.py`**
   - Add `embeddings_linear_projection` to `AVAILABLE_OPTIMIZED_PARAMS`. Optionally add args: `embedding_low_dim` (e.g. 128) and `use_embedding_linear_projection` (bool) so the training script can enable the feature without changing config from checkpoint.
 - **`src/my/trainer/build_model_tokenizer.py`**
-  - For `optimized_params == "embeddings_linear_projection"`: after loading the model, (1) freeze all parameters, (2) replace or wrap `model.model.embed_tokens` with the new composite embedding (low_dim_emb + linear + high_dim_emb, high_dim frozen), (3) set `lm_head.requires_grad = True`, and (4) set `low_dim_embed` and `linear` to `requires_grad = True`. If the composite is created inside the model (via config), only unfreeze the appropriate params. Ensure the model’s config is updated (e.g. `use_embedding_linear_projection=True`, `embedding_low_dim=...`) when building so the right architecture is used.
+  - For `optimized_params == "embeddings_linear_projection"`: after loading the model, (1) freeze all parameters, (2) replace or wrap `model.model.embed_tokens` with the new composite embedding (low_dim_emb + linear + high_dim_emb, high_dim frozen), (3) set `low_dim_embed` and `linear` to `requires_grad = True`. If the composite is created inside the model (via config), only unfreeze the appropriate params. Ensure the model’s config is updated (e.g. `use_embedding_linear_projection=True`, `embedding_low_dim=...`) when building so the right architecture is used.
 
 ---
 
@@ -50,10 +50,10 @@ Test whether the **linear projection trick** for embeddings (successful in promp
 
 | # | Description | num_gpus | instance_type | total_batch_size | grad_accum | limit_dataset_items | max_sequence_length | max_steps | optimized_params |
 |---|-------------|----------|---------------|------------------|------------|---------------------|---------------------|-----------|-------------------|
-| 1 | Llama 1B, linear-projection embeddings + LM head | 1 | a100.1gpu | 16 | 4 | 2048 | 512 | 500 | embeddings_linear_projection |
-| 2 | Llama 1B, baseline (embeddings + LM head only, no projection) | 1 | a100.1gpu | 16 | 4 | 2048 | 512 | 500 | embeddings,lm_head |
+| 1 | Llama 1B, linear-projection embeddings | 1 | a100.1gpu | 16 | 4 | 2048 | 512 | 500 | embeddings_linear_projection |
+| 2 | Llama 1B, baseline (embeddings, no projection) | 1 | a100.1gpu | 16 | 4 | 2048 | 512 | 500 | embeddings |
 
-Model for both jobs: Llama 1B from `BASELINE_MODELS` (e.g. `unsloth/Llama-3.2-1B`). Job 2 uses existing `embeddings` and `lm_head` (comma-separated if supported, or add a combined mode `embeddings+lm_head` that freezes all except embed_tokens and lm_head) so we can compare vs linear-projection variant.
+Model for both jobs: Llama 1B from `BASELINE_MODELS` (e.g. `unsloth/Llama-3.2-1B`).
 
 Implement in `scripts/jobs/run_training.py`: define an experiment group (e.g. `linear_projection_embeddings_poc_experiments()`) that appends two experiment_config entries with the above specs and the same hash-building pattern (model_checkpoint, limit_dataset_items, gradient_accumulation_steps, optimized_params, etc.), output_dir under `artifacts/experiments_in_progress/linear-projection-embeddings-poc/<model_slug>_<cmd_hash>`.
 
@@ -63,12 +63,7 @@ Implement in `scripts/jobs/run_training.py`: define an experiment group (e.g. `l
 
 <!-- BEGIN GENERATED TABLES: replace this block with output of script that reads artifacts/experiments/.../evaluation/*.json -->
 
-| checkpoint | arc | hellaswag | mmlu_pro |
-| ---------- | --- | --------- | -------- |
-| Llama-3.2-1B_806c0ae6 (linear_projection) | 48.38 | 29.64 | 6.40 |
-| Llama-3.2-1B (original, untrained baseline) | 48.78 | 30.13 | 9.49 |
-| Llama-3.2-3B (original, untrained baseline) | 58.77 | 44.40 | 11.80 |
-| (baseline embeddings+lm_head fine-tune) | — | — | — |
+
 
 <!-- END GENERATED TABLES -->
 
@@ -87,10 +82,10 @@ Implement in `scripts/jobs/run_training.py`: define an experiment group (e.g. `l
 Key observations:
 - The most severe drop is on **MMLU-Pro** (−3.09 pts, −33%), which tests factual / reasoning knowledge — suggesting that training on the limited dataset (2048 items, 512 tokens, 500 steps) caused some catastrophic forgetting or that the linear-projection path distorted the embedding space.
 - ARC and HellaSwag losses are small (< 0.5) and could be within noise, but the direction is consistently negative.
-- **Job 2 (baseline embeddings+lm_head fine-tune) evaluation is missing** — without it we cannot tell whether the regression is due to the linear-projection mechanism itself or simply due to fine-tuning on this small dataset. This is a critical gap.
+- **Job 2 (baseline embeddings fine-tune) evaluation is missing** — without it we cannot tell whether the regression is due to the linear-projection mechanism itself or simply due to fine-tuning on this small dataset. This is a critical gap.
 
 **Recommended next steps:**
-1. **Run Job 2 evaluation** (embeddings+lm_head baseline fine-tune, same data/steps) to isolate the effect of the projection architecture vs. the dataset.
+1. **Run Job 2 evaluation** (embeddings baseline fine-tune, same data/steps) to isolate the effect of the projection architecture vs. the dataset.
 2. **Reduce forgetting**: use a larger / more diverse dataset (≥ 16k items) or add a KL-divergence regularisation term against the frozen model's logits to prevent catastrophic forgetting.
 3. **Lower the learning rate** for the linear-projection path (or sweep: 1e-4, 5e-4, 1e-3) — the Adam moments on a freshly initialised linear layer can cause large early updates that damage the frozen embedding's learned geometry.
 4. **Zero-init the linear layer**: initialise `linear.weight ≈ 0` (or very small std) so the projection starts as a near-identity perturbation and grows gradually.
@@ -102,4 +97,4 @@ Key observations:
 ## Changelog / notes
 
 - YYYY-MM-DD Plan created: POC for linear-projection embeddings (low_dim_emb + linear + high_dim_emb), Llama 1B, limited data, 1 GPU. No tokenizer changes.
-- 2025-02-17 Results updated: linear-projection fine-tune regresses on all benchmarks vs untrained 1B baseline (ARC −0.40, HellaSwag −0.49, MMLU-Pro −3.09). Job 2 (embeddings+lm_head baseline) evaluation still missing. See Conclusions for next steps.
+- 2025-02-17 Results updated: linear-projection fine-tune regresses on all benchmarks vs untrained 1B baseline (ARC −0.40, HellaSwag −0.49, MMLU-Pro −3.09). Job 2 (embeddings baseline) evaluation still missing. See Conclusions for next steps.

@@ -27,6 +27,11 @@ def _build_tokenizer(training_args: MyTrainingArguments, model, torch_dtype=torc
 
     return tokenizer
 
+def _untie_lm_head_embeds(model, config):
+    model.lm_head.weight = nn.Parameter(model.lm_head.weight.detach().clone())
+    model._tied_weights_keys = set()
+    config.tie_word_embeddings = False
+
 
 def build_model_tokenizer(training_args: MyTrainingArguments):
     tokenizer = None
@@ -60,6 +65,8 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
     if optimized_params == "full":
         pass
     elif optimized_params == "embeddings":
+        _untie_lm_head_embeds(model, config)
+
         freeze_model(model)
         for p in model.model.embed_tokens.parameters():
             p.requires_grad = True
@@ -75,6 +82,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             p.requires_grad = True
     elif optimized_params == "embeddings_linear_projection":
         low_dim = training_args.embedding_low_dim
+
         config = model.config
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -89,20 +97,14 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         )
         model.model.embed_tokens = composite
         # Do not tie lm_head to embed when using linear projection.
-        # Also physically untie: lm_head.weight still shares storage with
-        # high_dim_embed.weight after post_init() weight tying, which causes
-        # safetensors to refuse saving (shared tensors with no declared tie).
-        # Clone the lm_head weight to give it independent storage.
-        model.lm_head.weight = nn.Parameter(model.lm_head.weight.detach().clone())
-        model._tied_weights_keys = set()
-        config.tie_word_embeddings = False
+        _untie_lm_head_embeds(model, config)
+
         freeze_model(model)
-        for p in model.lm_head.parameters():
-            p.requires_grad = True
         for p in composite.low_dim_embed.parameters():
             p.requires_grad = True
         for p in composite.linear.parameters():
             p.requires_grad = True
+
     elif optimized_params == "lora":
         from peft import LoraConfig, TaskType
 

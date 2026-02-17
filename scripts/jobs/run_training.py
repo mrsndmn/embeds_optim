@@ -27,9 +27,9 @@ def linear_projection_embeddings_poc_experiments() -> list[dict]:
     model_slug = model_checkpoint.split("/")[-1]
 
     configs = []
-    for optimized_params, description in [
-        ("embeddings_linear_projection", "linear-projection embeddings + LM head"),
-        ("embeddings_lm_head", "baseline embeddings + LM head"),
+    for optimized_params, description_short, description in [
+        ("embeddings_linear_projection", "ft_linear_projection_emb", "linear-projection embeddings + LM head"),
+        ("embeddings", "ft_emb", "baseline embeddings + LM head"),
     ]:
         args_parts = [
             f"--model_checkpoint {model_checkpoint}",
@@ -46,7 +46,7 @@ def linear_projection_embeddings_poc_experiments() -> list[dict]:
         cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
         output_dir = os.path.join(
             f"artifacts/experiments_in_progress/{experiment_group}",
-            f"{model_slug}_{cmd_hash}",
+            f"{model_slug}_{description_short}_{cmd_hash}",
         )
         configs.append({
             "args": args_for_hash,
