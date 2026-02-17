@@ -30,8 +30,8 @@ Test whether the **linear projection trick** for embeddings (successful in promp
 - **`src/my/models/llama/configuration_llama.py`**
   - Add optional `embedding_low_dim: int | None = None` and `use_embedding_linear_projection: bool = False` to `LlamaConfig`. If `use_embedding_linear_projection` is True, `embedding_low_dim` must be set (e.g. 64, 128, or 256).
 - **`src/my/models/llama/modeling_llama.py`**
-  - Introduce an embedding module that implements:  
-    `inputs_embeds = linear(low_dim_embed(input_ids)) + high_dim_embed(input_ids)`  
+  - Introduce an embedding module that implements:
+    `inputs_embeds = linear(low_dim_embed(input_ids)) + high_dim_embed(input_ids)`
     where `high_dim_embed` is the existing `embed_tokens` (frozen), `low_dim_embed` is a new `nn.Embedding(vocab_size, embedding_low_dim)`, and `linear` is `nn.Linear(embedding_low_dim, hidden_size)`. Trainable: `low_dim_embed`, `linear`; frozen: `high_dim_embed`.
   - In `LlamaModel.__init__`, when `config.use_embedding_linear_projection` is True, replace the single `self.embed_tokens` with this composite module (e.g. a small wrapper that holds `high_dim_embed`, `low_dim_embed`, `linear` and forwards as above). Ensure `forward()` still receives `input_ids` and returns `inputs_embeds` of shape `(batch, seq, hidden_size)`.
   - Handle tied weights: `_tied_weights_keys` currently ties `lm_head.weight` and `model.embed_tokens.weight`; with the new design, do not tie the linear-projection path—only the frozen high_dim_embed is tied to lm_head if desired, or leave tying as-is for the base embed (see implementation choice).
@@ -42,26 +42,50 @@ Test whether the **linear projection trick** for embeddings (successful in promp
 - **`src/my/trainer/arguments.py`**
   - Add `embeddings_linear_projection` to `AVAILABLE_OPTIMIZED_PARAMS`. Optionally add args: `embedding_low_dim` (e.g. 128) and `use_embedding_linear_projection` (bool) so the training script can enable the feature without changing config from checkpoint.
 - **`src/my/trainer/build_model_tokenizer.py`**
-  - For `optimized_params == "embeddings_linear_projection"`: after loading the model, (1) freeze all parameters, (2) replace or wrap `model.model.embed_tokens` with the new composite embedding (low_dim_emb + linear + high_dim_emb, high_dim frozen), (3) set `low_dim_embed` and `linear` to `requires_grad = True`. If the composite is created inside the model (via config), only unfreeze the appropriate params. Ensure the model’s config is updated (e.g. `use_embedding_linear_projection=True`, `embedding_low_dim=...`) when building so the right architecture is used.
+  - For `optimized_params == "embeddings_linear_projection"`: after loading the model, (1) freeze all parameters, (2) replace or wrap `model.model.embed_tokens` with the new composite embedding (low_dim_emb + linear + high_dim_emb, high_dim frozen), (3) set `low_dim_embed` and `linear` to `requires_grad = True`. If the composite is created inside the model (via config), only unfreeze the appropriate params. Ensure the model's config is updated (e.g. `use_embedding_linear_projection=True`, `embedding_low_dim=...`) when building so the right architecture is used.
 
 ---
 
 ## Jobs
+
+### POC jobs (original — artifacts kept)
 
 | # | Description | num_gpus | instance_type | total_batch_size | grad_accum | limit_dataset_items | max_sequence_length | max_steps | optimized_params |
 |---|-------------|----------|---------------|------------------|------------|---------------------|---------------------|-----------|-------------------|
 | 1 | Llama 1B, linear-projection embeddings | 1 | a100.1gpu | 16 | 4 | 2048 | 512 | 500 | embeddings_linear_projection |
 | 2 | Llama 1B, baseline (embeddings, no projection) | 1 | a100.1gpu | 16 | 4 | 2048 | 512 | 500 | embeddings |
 
-Model for both jobs: Llama 1B from `BASELINE_MODELS` (e.g. `unsloth/Llama-3.2-1B`).
+### Scaled jobs (new — 4 GPU, ~100k token batch, 10k steps, no dataset limit)
 
-Implement in `scripts/jobs/run_training.py`: define an experiment group (e.g. `linear_projection_embeddings_poc_experiments()`) that appends two experiment_config entries with the above specs and the same hash-building pattern (model_checkpoint, limit_dataset_items, gradient_accumulation_steps, optimized_params, etc.), output_dir under `artifacts/experiments_in_progress/linear-projection-embeddings-poc/<model_slug>_<cmd_hash>`.
+Token budget calculation: `total_batch_size` (sequences) × `max_sequence_length` ≈ 100 000 tokens.
+With `num_gpus=4`, `per_device_train_batch_size=4` (recommended for 1B), `gradient_accumulation_steps=3`:
+`4 × 4 × 3 = 48 sequences × 2048 tokens = 98 304 tokens ≈ 100k` ✓
+
+| # | Description | num_gpus | instance_type | total_batch_size (seqs) | token_batch_size | grad_accum | per_device_bs | limit_dataset_items | max_sequence_length | max_steps | optimized_params |
+|---|-------------|----------|---------------|-------------------------|------------------|------------|---------------|---------------------|---------------------|-----------|------------------|
+| 3 | Llama 1B, linear-projection embeddings, scaled | 4 | a100.4gpu | 48 | ~98 304 | 3 | 4 | 0 (no limit) | 2048 | 10 000 | embeddings_linear_projection |
+| 4 | Llama 1B, baseline embeddings, scaled | 4 | a100.4gpu | 48 | ~98 304 | 3 | 4 | 0 (no limit) | 2048 | 10 000 | embeddings |
+
+Model for all jobs: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
+
+Implement scaled jobs in `scripts/jobs/run_training.py`: define a new experiment group function (e.g. `linear_projection_embeddings_scaled_experiments()`) with the above specs; output_dir under `artifacts/experiments_in_progress/linear-projection-embeddings-scaled/<model_slug>_<description_short>_<cmd_hash>`. The existing POC artifacts under `linear-projection-embeddings-poc/` are **not** overwritten.
+
+**Key differences from POC jobs:**
+- `num_gpus`: 1 → 4 (`instance_type`: `a100.4gpu`)
+- `max_steps`: 500 → 10 000
+- `limit_dataset_items`: 2048 → 0 (no limit, full dataset)
+- `max_sequence_length`: 512 → 2048
+- `total_batch_size`: 16 → 48 sequences (~98 304 tokens)
+- `per_device_train_batch_size`: 2 → 4
+- `gradient_accumulation_steps`: 8 → 3
 
 ---
 
 ## Results
 
 <!-- BEGIN GENERATED TABLES: replace this block with output of script that reads artifacts/experiments/.../evaluation/*.json -->
+
+### POC results (Jobs 1–2)
 
 | experiment                        | model                                            | arc   | hellaswag | mmlu  | mmlu_pro |
 |-----------------------------------|--------------------------------------------------|-------|-----------|-------|----------|
@@ -70,13 +94,19 @@ Implement in `scripts/jobs/run_training.py`: define an experiment group (e.g. `l
 | original_models                   | Llama-3.2-1B                                     | 48.78 | 30.13     | 40.80 | 9.49     |
 | original_models                   | Llama-3.2-3B                                     | 58.77 | 44.40     | 56.96 | 11.80    |
 
+### Scaled results (Jobs 3–4)
+
+| experiment                           | model | arc | hellaswag | mmlu | mmlu_pro |
+|--------------------------------------|-------|-----|-----------|------|----------|
+| linear-projection-embeddings-scaled  | —     | —   | —         | —    | —        |
+
 <!-- END GENERATED TABLES -->
 
 ---
 
 ## Conclusions
 
-**The linear-projection embedding variant suffered a catastrophic collapse; the plain embeddings fine-tune matched or slightly exceeded the pretrained baseline.**
+**POC conclusion: The linear-projection embedding variant suffered a catastrophic collapse; the plain embeddings fine-tune matched or slightly exceeded the pretrained baseline.**
 
 ### Job 2 (baseline embeddings fine-tune) vs. original 1B
 
@@ -110,6 +140,8 @@ Implement in `scripts/jobs/run_training.py`: define an experiment group (e.g. `l
 
 4. **ARC is the only benchmark where the linear-projection model retains any signal** (23.56 vs 48.78), likely because ARC has shorter, more pattern-matched answers that partially survive even with corrupted embeddings.
 
+**Scaled experiment (Jobs 3–4) conclusions:** *(to be filled after evaluation)*
+
 **Recommended next steps:**
 
 1. **Zero-init (or near-zero-init) the `linear` layer** (`nn.init.zeros_` or `std=1e-4`). This ensures the projection starts as a null perturbation and grows gradually, preventing the early large-update collapse. This is the highest-priority fix.
@@ -131,3 +163,4 @@ Implement in `scripts/jobs/run_training.py`: define an experiment group (e.g. `l
 - YYYY-MM-DD Plan created: POC for linear-projection embeddings (low_dim_emb + linear + high_dim_emb), Llama 1B, limited data, 1 GPU. No tokenizer changes.
 - 2025-02-17 Results updated (v1): linear-projection fine-tune regressed on all benchmarks vs untrained 1B baseline (ARC −0.40, HellaSwag −0.49, MMLU-Pro −3.09). Job 2 (embeddings baseline) evaluation was still missing.
 - 2025-02-17 Results updated (v2): Full evaluation now available for both jobs. Job 2 (plain embeddings fine-tune) is neutral-to-positive (+0.39 ARC, +0.10 HellaSwag, +0.23 MMLU-Pro). Job 1 (linear-projection) suffered catastrophic collapse: HellaSwag=0.07, MMLU=0.00, MMLU-Pro=0.07 — near-random scores indicating degenerate model outputs. Root cause: large early updates from freshly-initialised `linear` layer. Top priority fix: zero-init `linear.weight` + lower LR for projection path.
+- 2025-02-17 Scaled experiment added (Jobs 3–4): 4 GPU (`a100.4gpu`), 10k max steps, ~98k token batch (48 seqs × 2048 tokens), no dataset limit. New experiment group `linear-projection-embeddings-scaled` in `run_training.py`. POC artifacts preserved.
