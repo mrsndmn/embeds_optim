@@ -99,14 +99,14 @@ def build_args() -> argparse.Namespace:
         help="Seconds between job status polls (default: 30).",
     )
     parser.add_argument(
-        "--job-timeout", type=int, default=86400,
-        help="Max seconds to wait for a batch of jobs (default: 86400 = 24h).",
+        "--job-timeout", type=int, default=86400*7,
+        help="Max seconds to wait for a batch of jobs (default: 86400*7 = 7 days).",
     )
     parser.add_argument(
         "--max-retries",
         "--max_retries",
         type=int,
-        default=3,
+        default=5,
         help="Max retry attempts per stage on failure (default: 3).",
     )
 
