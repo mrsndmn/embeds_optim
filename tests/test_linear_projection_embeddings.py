@@ -667,6 +667,11 @@ def _load_discover_checkpoints_fn():
     return _load_run_evaluation_module()._discover_checkpoints
 
 
+def _load_run_training_scaled_fn():
+    module = _load_run_training_module()
+    return module.linear_projection_embeddings_scaled_experiments
+
+
 def _extract_int(args_str: str, flag: str, default: int) -> int:
     """Parse integer value for a CLI flag from an args string."""
     parts = args_str.split()
@@ -677,3 +682,156 @@ def _extract_int(args_str: str, flag: str, default: int) -> int:
             except ValueError:
                 pass
     return default
+
+
+# ---------------------------------------------------------------------------
+# Scaled experiment config tests (linear_projection_embeddings_scaled_experiments)
+# ---------------------------------------------------------------------------
+
+class TestRunTrainingScaledExperimentConfigs:
+    """Tests for the scaled (4-GPU, 10k steps, no dataset limit) experiment group."""
+
+    def test_function_importable(self):
+        module = _load_run_training_module()
+        assert hasattr(module, "linear_projection_embeddings_scaled_experiments"), (
+            "linear_projection_embeddings_scaled_experiments not found in run_training module"
+        )
+
+    def test_returns_two_configs(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        assert len(configs) == 2, f"Expected 2 scaled experiment configs, got {len(configs)}"
+
+    def test_config_keys_present(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        required_keys = {"args", "output_dir", "description", "cmd_hash", "instance_type", "experiment_slug"}
+        for i, cfg in enumerate(configs):
+            missing = required_keys - set(cfg.keys())
+            assert not missing, f"Scaled config {i} missing keys: {missing}"
+
+    def test_linear_projection_config_present(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        lp_cfg = next((c for c in configs if "embeddings_linear_projection" in c["args"]), None)
+        assert lp_cfg is not None, "No scaled config with 'embeddings_linear_projection' found"
+
+    def test_baseline_config_present(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        base_cfg = next((c for c in configs if "embeddings_linear_projection" not in c["args"]), None)
+        assert base_cfg is not None, "No scaled baseline (embeddings) config found"
+        assert "--optimized_params embeddings" in base_cfg["args"]
+
+    def test_max_steps_10000(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        for cfg in configs:
+            steps = _extract_int(cfg["args"], "--max_steps", default=-1)
+            assert steps == 10000, f"Expected max_steps=10000, got {steps} (args: {cfg['args']})"
+
+    def test_no_dataset_limit(self):
+        """limit_dataset_items must be 0 (no limit) for the scaled experiment."""
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        for cfg in configs:
+            limit = _extract_int(cfg["args"], "--limit_dataset_items", default=-1)
+            assert limit == 0, f"Expected limit_dataset_items=0, got {limit} (args: {cfg['args']})"
+
+    def test_sequence_length_2048(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        for cfg in configs:
+            seq_len = _extract_int(cfg["args"], "--max_sequence_length", default=-1)
+            assert seq_len == 2048, f"Expected max_sequence_length=2048, got {seq_len}"
+
+    def test_instance_type_4gpu(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg["instance_type"] == "a100.4gpu", (
+                f"Expected instance_type='a100.4gpu', got '{cfg['instance_type']}'"
+            )
+
+    def test_num_gpus_4(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg.get("num_gpus") == 4, (
+                f"Expected num_gpus=4, got {cfg.get('num_gpus')}"
+            )
+
+    def test_total_batch_size_approx_100k_tokens(self):
+        """per_device(4) * num_gpus(4) * grad_accum(3) = 48 seqs × 2048 tokens ≈ 98304."""
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        for cfg in configs:
+            args = cfg["args"]
+            per_device = _extract_int(args, "--per_device_train_batch_size", default=4)
+            grad_accum = _extract_int(args, "--gradient_accumulation_steps", default=3)
+            num_gpus = cfg.get("num_gpus", 4)
+            total_seqs = per_device * grad_accum * num_gpus
+            seq_len = _extract_int(args, "--max_sequence_length", default=2048)
+            token_batch = total_seqs * seq_len
+            assert total_seqs == 48, (
+                f"Expected 48 sequences per batch, got {total_seqs} "
+                f"(per_device={per_device}, grad_accum={grad_accum}, num_gpus={num_gpus})"
+            )
+            assert token_batch == 98304, (
+                f"Expected token_batch=98304, got {token_batch}"
+            )
+
+    def test_output_dirs_are_distinct(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        dirs = [c["output_dir"] for c in configs]
+        assert len(set(dirs)) == len(dirs), f"Duplicate output_dirs in scaled configs: {dirs}"
+
+    def test_output_dirs_under_scaled_experiment_group(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "linear-projection-embeddings-scaled" in cfg["output_dir"], (
+                f"output_dir should reference 'linear-projection-embeddings-scaled': {cfg['output_dir']}"
+            )
+
+    def test_output_dirs_under_experiments_in_progress(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "experiments_in_progress" in cfg["output_dir"], (
+                f"output_dir should be under experiments_in_progress: {cfg['output_dir']}"
+            )
+
+    def test_poc_and_scaled_output_dirs_non_overlapping(self):
+        """POC and scaled output dirs must be in different subdirectories."""
+        poc_fn = _load_run_training_fn()
+        scaled_fn = _load_run_training_scaled_fn()
+        poc_dirs = {c["output_dir"] for c in poc_fn()}
+        scaled_dirs = {c["output_dir"] for c in scaled_fn()}
+        overlap = poc_dirs & scaled_dirs
+        assert not overlap, f"POC and scaled output dirs overlap: {overlap}"
+
+    def test_cmd_hash_is_8_chars(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        for cfg in configs:
+            assert len(cfg["cmd_hash"]) == 8, f"Expected 8-char hash, got '{cfg['cmd_hash']}'"
+
+    def test_cmd_hash_is_deterministic(self):
+        fn = _load_run_training_scaled_fn()
+        configs1 = fn()
+        configs2 = fn()
+        for c1, c2 in zip(configs1, configs2):
+            assert c1["cmd_hash"] == c2["cmd_hash"], (
+                f"Scaled config hash not deterministic: {c1['cmd_hash']} vs {c2['cmd_hash']}"
+            )
+
+    def test_linear_projection_config_has_embedding_low_dim(self):
+        fn = _load_run_training_scaled_fn()
+        configs = fn()
+        lp_cfg = next((c for c in configs if "embeddings_linear_projection" in c["args"]), None)
+        assert lp_cfg is not None
+        assert "--embedding_low_dim 128" in lp_cfg["args"], (
+            f"Expected '--embedding_low_dim 128' in args: {lp_cfg['args']}"
+        )
