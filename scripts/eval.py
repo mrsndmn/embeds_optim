@@ -107,6 +107,12 @@ def main() -> None:
         "--model_filter", "--model-filter",
         default=None,
     )
+    parser.add_argument(
+        "--checkpoint",
+        default=None,
+        metavar="PATH",
+        help="Evaluate only this checkpoint directory. If not set, discover all checkpoints under artifacts.",
+    )
 
     parser.add_argument(
         "--force",
@@ -133,12 +139,15 @@ def main() -> None:
     benchmark_group = BENCHMARK_GROUPS[args.benchmark_group]
     force = args.force
 
-    if args.in_progress:
-        artifacts_root = Path("artifacts/experiments_in_progress").resolve()
+    if args.checkpoint is not None:
+        model_paths = [_check_checkpoint(Path(args.checkpoint))]
     else:
-        artifacts_root = Path("artifacts/experiments").resolve()
+        if args.in_progress:
+            artifacts_root = Path("artifacts/experiments_in_progress").resolve()
+        else:
+            artifacts_root = Path("artifacts/experiments").resolve()
+        model_paths = _discover_checkpoints(artifacts_root, model_filter=args.model_filter)
 
-    model_paths = _discover_checkpoints(artifacts_root, model_filter=args.model_filter)
     if not model_paths:
         print(f"No checkpoints found under {artifacts_root} — nothing to evaluate.", file=sys.stderr)
         sys.exit(0)

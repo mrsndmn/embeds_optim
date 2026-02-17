@@ -1,14 +1,27 @@
 import argparse
-import hashlib
 import json
 import os
 import sys
-from itertools import product
-from typing import List, Optional
+from pathlib import Path
+from typing import List
 
 from mls.manager.job.utils import get_in_progress_jobs, training_job_api_from_profile
 
 from my.constants import BENCHMARK_GROUPS
+
+
+def _discover_checkpoints(root: Path, model_filter=None) -> List[Path]:
+    """Traverse directory tree under root and collect all checkpoint dirs (checkpoint-* with config.json)."""
+    checkpoints = []
+    if not root.is_dir():
+        return checkpoints
+    for path in root.rglob("checkpoint-*"):
+        if path.is_dir() and (path / "config.json").exists():
+            path_resolved = path.resolve()
+            if model_filter is not None and model_filter not in str(path_resolved):
+                continue
+            checkpoints.append(path_resolved)
+    return sorted(checkpoints)
 
 
 def build_args() -> argparse.Namespace:
@@ -40,7 +53,16 @@ def build_args() -> argparse.Namespace:
         choices=BENCHMARK_GROUPS.keys(),
         help="Benchmark group:" + ", ".join(BENCHMARK_GROUPS.keys()),
     )
-
+    parser.add_argument(
+        "--model_filter",
+        default=None,
+        help="Only launch jobs for checkpoints whose path contains this substring.",
+    )
+    parser.add_argument(
+        "--in_progress",
+        action="store_true",
+        help="Discover checkpoints under artifacts/experiments_in_progress/ instead of artifacts/experiments/.",
+    )
 
     # Job description
     parser.add_argument(
@@ -98,32 +120,49 @@ if __name__ == "__main__":
     instance_type = f"a100.{num_gpus}gpu"
 
     # Get in-progress jobs once at the start
-    region = extra_options["region"]
     in_progress_jobs = get_in_progress_jobs()
     in_progress_job_descs = {job.get("job_desc", "") for job in in_progress_jobs}
-
-    # Compose full command with explicit output_dir
 
     if args.force:
         force = " --force "
     else:
         force = " "
 
-    base_cmd = (
-        f"cd {workdir} && ./scripts/jobs/prepare_multinode_accelerate.sh scripts/eval.py --benchmark_group {args.benchmark_group} {force} "
-    )
+    project_root = Path(os.getcwd())
+    if args.in_progress:
+        artifacts_root = (project_root / "artifacts" / "experiments_in_progress").resolve()
+    else:
+        artifacts_root = (project_root / "artifacts" / "experiments").resolve()
 
-    job_desc = (
-        f"[embeds_optim/{experiment_slug}]: Eval benchmark_group={args.benchmark_group} force={args.force} "
-        f"#{author_name} #rnd #multimodal #notify_completed @{telegram_nick}"
-    )
+    checkpoints = _discover_checkpoints(artifacts_root, model_filter=args.model_filter)
+    if not checkpoints:
+        _log(f"No checkpoints found under {artifacts_root} — nothing to launch.", output_json)
+        if output_json:
+            print(json.dumps({"jobs": [], "launched": 0}, ensure_ascii=False, default=str))
+        sys.exit(0)
 
+    _log(f"Found {len(checkpoints)} checkpoint(s) to evaluate.", output_json)
     launched_jobs: List[dict] = []
 
-    # Check if job with same description already exists in queue
-    if job_desc in in_progress_job_descs and not args.force:
-        _log(f"\033[33mSkipping: job already in queue with description:\033[0m {job_desc}", output_json)
-    else:
+    for checkpoint in checkpoints:
+        try:
+            rel_checkpoint = checkpoint.relative_to(project_root)
+        except ValueError:
+            rel_checkpoint = checkpoint
+        base_cmd = (
+            f"cd {workdir} && ./scripts/jobs/prepare_multinode_accelerate.sh scripts/eval.py "
+            f"--benchmark_group {args.benchmark_group} --checkpoint {rel_checkpoint} {force}"
+        )
+        job_desc = (
+            f"[embeds_optim/{experiment_slug}]: Eval benchmark_group={args.benchmark_group} "
+            f"checkpoint={rel_checkpoint} force={args.force} "
+            f"#{author_name} #rnd #multimodal #notify_completed @{telegram_nick}"
+        )
+
+        if job_desc in in_progress_job_descs and not args.force:
+            _log(f"\033[33mSkipping: job already in queue:\033[0m {job_desc}", output_json)
+            continue
+
         payload = {
             "script": base_cmd,
             "job_desc": job_desc,
@@ -144,20 +183,23 @@ if __name__ == "__main__":
             "processes_per_worker": 1,
         }
 
-        _log(f"\033[32m Would launch with description:\033[0m {job_desc}", output_json)
-        _log(f"\033[90m     Command: {base_cmd}\033[0m", output_json)
+        _log(f"\033[32mWould launch:\033[0m {job_desc}", output_json)
+        _log(f"\033[90m    Command: {base_cmd}\033[0m", output_json)
 
         if args.dry:
-            _log(f"[DRY] Jobs printed (dry).", output_json)
-        else:
-            result = client.run_job(payload=payload)
-            job_name = result.get("job_name") if isinstance(result, dict) else None
-            launched_jobs.append({
-                "job_name": job_name,
-                "job_desc": job_desc,
-                "result": result,
-            })
-            _log(f"Job launched. {result}", output_json)
+            continue
+        result = client.run_job(payload=payload)
+        job_name = result.get("job_name") if isinstance(result, dict) else None
+        launched_jobs.append({
+            "job_name": job_name,
+            "job_desc": job_desc,
+            "result": result,
+        })
+        in_progress_job_descs.add(job_desc)
+        _log(f"Job launched. {result}", output_json)
+
+    if args.dry:
+        _log(f"[DRY] {len(checkpoints)} job(s) would be launched.", output_json)
 
     if output_json:
         jobs = [{"job_name": e.get("job_name"), "job_desc": e.get("job_desc")} for e in launched_jobs]
