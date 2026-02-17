@@ -29,7 +29,7 @@ def _build_tokenizer(training_args: MyTrainingArguments, model, torch_dtype=torc
 
 def _untie_lm_head_embeds(model, config):
     model.lm_head.weight = nn.Parameter(model.lm_head.weight.detach().clone())
-    model._tied_weights_keys = set()
+    model._tied_weights_keys = {}
     config.tie_word_embeddings = False
 
 

@@ -17,7 +17,7 @@ def linear_projection_embeddings_poc_experiments() -> list[dict]:
     num_gpus = 1
     total_batch_size = 16
     per_device_train_batch_size = 2
-    gradient_accumulation_steps = 4
+    gradient_accumulation_steps = 8  # total_batch_size=16 = per_device(2) * num_gpus(1) * grad_accum(8)
     limit_dataset_items = 2048
     max_sequence_length = 512
     max_steps = 500
@@ -28,8 +28,8 @@ def linear_projection_embeddings_poc_experiments() -> list[dict]:
 
     configs = []
     for optimized_params, description_short, description in [
-        ("embeddings_linear_projection", "ft_linear_projection_emb", "linear-projection embeddings + LM head"),
-        ("embeddings", "ft_emb", "baseline embeddings + LM head"),
+        ("embeddings_linear_projection", "ft_linear_projection_emb", "linear-projection embeddings"),
+        ("embeddings", "ft_emb", "baseline embeddings (no projection)"),
     ]:
         args_parts = [
             f"--model_checkpoint {model_checkpoint}",
