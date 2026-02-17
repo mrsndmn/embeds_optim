@@ -57,7 +57,7 @@ class MyTrainingArguments(TrainingArguments):
     # DataLoading
     dataset: str = field(default="fineweb_edu")  # fineweb_edu is only supported dataset for now
     limit_dataset_items: int = field(default=0)
-    limit_dataset_shards: int = field(default=1)
+    limit_dataset_shards: int = field(default=100)
     offset_dataset_shards: int = field(default=0)
     max_sequence_length: int = field(default=4096)
 
