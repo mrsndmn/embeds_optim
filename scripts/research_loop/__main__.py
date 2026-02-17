@@ -145,6 +145,11 @@ def build_args() -> argparse.Namespace:
         "--verbose", action="store_true", default=True,
         help="Enable DEBUG-level logging (default: True).",
     )
+    parser.add_argument(
+        "--disable-langfuse",
+        action="store_true",
+        help="Disable Langfuse observability (no traces sent).",
+    )
 
     return parser.parse_args()
 
@@ -217,6 +222,9 @@ async def run_debug_job(args: argparse.Namespace) -> None:
 
 async def async_main() -> None:
     args = build_args()
+
+    if getattr(args, "disable_langfuse", False):
+        os.environ["LANGFUSE_TRACING_ENABLED"] = "false"
 
     if args.debug_job:
         await run_debug_job(args)

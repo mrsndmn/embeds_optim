@@ -49,6 +49,17 @@ def _langfuse():
         return None
 
 
+def _langfuse_trace_name(context: Optional[Dict[str, Any]]) -> str:
+    """Human-readable trace name from Langfuse context (operation, experiment_slug)."""
+    if not context:
+        return "research-loop"
+    op = context.get("operation") or "agent"
+    slug = context.get("experiment_slug")
+    if slug:
+        return f"research-loop: {op} ({slug})"
+    return f"research-loop: {op}"
+
+
 logger = logging.getLogger("agent")
 
 # ---------------------------------------------------------------------------
@@ -180,7 +191,12 @@ class AgentHelper:
 
     # -- one-shot ----------------------------------------------------------
 
-    async def run_oneshot(self, prompt: str, extra_context: str = "") -> str:
+    async def run_oneshot(
+        self,
+        prompt: str,
+        extra_context: str = "",
+        langfuse_context: Optional[Dict[str, Any]] = None,
+    ) -> str:
         """Run a single agent task and return concatenated text response."""
         full_context = self._experiment_context()
         if extra_context:
@@ -194,11 +210,13 @@ class AgentHelper:
         self._log.debug("Prompt:\n%s", prompt[:500])
 
         lf = _langfuse()
+        lf_meta = langfuse_context or {}
         span_ctx = (
             lf.start_as_current_observation(
                 as_type="span",
                 name="research-loop/oneshot",
                 input=prompt,
+                metadata=lf_meta,
             )
             if lf else nullcontext()
         )
@@ -213,7 +231,15 @@ class AgentHelper:
         )
         text_parts: List[str] = []
         total_cost = 0.0
-        with span_ctx:
+        with span_ctx as root_span:
+            if root_span is not None and lf_meta:
+                try:
+                    root_span.update_trace(
+                        name=_langfuse_trace_name(langfuse_context),
+                        metadata=lf_meta,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             with gen_ctx as gen:
                 async for message in query(prompt=prompt, options=options):
                     if isinstance(message, AssistantMessage):
@@ -227,6 +253,11 @@ class AgentHelper:
                         cost_details={"total_cost": total_cost},
                     )
 
+        if lf is not None:
+            try:
+                lf.flush()
+            except Exception:  # noqa: BLE001
+                pass
         self._log.info(
             "One-shot agent done (cost=$%.4f, %d chars)", total_cost, len(response),
         )
@@ -235,7 +266,10 @@ class AgentHelper:
     # -- multi-turn session ------------------------------------------------
 
     async def open_session(
-        self, initial_prompt: str, extra_context: str = "",
+        self,
+        initial_prompt: str,
+        extra_context: str = "",
+        langfuse_context: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Start a ``ClaudeSDKClient`` session and send the first prompt.
 
@@ -251,11 +285,21 @@ class AgentHelper:
         )
         self._log.info("Opening multi-turn session…")
         lf = _langfuse()
+        lf_meta = langfuse_context or {}
         if lf:
             self._session_trace_span = lf.start_observation(
                 name="research-loop/session",
                 input=initial_prompt[:2000],
+                metadata=lf_meta,
             )
+            if lf_meta:
+                try:
+                    self._session_trace_span.update_trace(
+                        name=_langfuse_trace_name(langfuse_context),
+                        metadata=lf_meta,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
         self._last_prompt = initial_prompt
         client = ClaudeSDKClient(options=options)
         await client.connect()
@@ -383,6 +427,12 @@ class AgentHelper:
                 gen.end()
             except Exception:  # noqa: BLE001
                 pass
+        lf = _langfuse()
+        if lf is not None:
+            try:
+                lf.flush()
+            except Exception:  # noqa: BLE001
+                pass
         self._log.info(
             "Agent response received (cost=$%.4f, %d chars)", total_cost, len(response),
         )
@@ -428,7 +478,14 @@ Full job logs are in this file (read it to analyse the failure):
 4. Print a concise summary of what you found and what you did.
 """
         try:
-            response = await self.open_session(initial_prompt)
+            response = await self.open_session(
+                initial_prompt,
+                langfuse_context={
+                    "operation": "debug",
+                    "stage_name": stage_name,
+                    "job_name": job_name,
+                },
+            )
             return response
         finally:
             await self.close_session()
@@ -461,7 +518,10 @@ experiment hypotheses. For each hypothesis:
 Be specific and actionable. Prefer small, incremental experiments.
 Print your hypotheses in a structured format.
 """
-        return await self.run_oneshot(prompt)
+        return await self.run_oneshot(
+            prompt,
+            langfuse_context={"operation": "hypothesis"},
+        )
 
     async def plan_experiment(
         self,
@@ -501,7 +561,13 @@ Follow the experiment plan format described in your system prompt. Specifically:
 6. Print a short summary of the plan.
 """
         try:
-            response = await self.open_session(prompt)
+            response = await self.open_session(
+                prompt,
+                langfuse_context={
+                    "operation": "plan",
+                    "experiment_slug": experiment_slug,
+                },
+            )
             return response
         finally:
             await self.close_session()
@@ -538,7 +604,13 @@ Below is the experiment plan. Implement all required code changes.
 6. Print a summary of all files changed.
 """
         try:
-            response = await self.open_session(prompt)
+            response = await self.open_session(
+                prompt,
+                langfuse_context={
+                    "operation": "implement",
+                    "experiment_slug": experiment_slug,
+                },
+            )
             return response
         finally:
             await self.close_session()
@@ -567,7 +639,13 @@ Below is the experiment plan. Implement all required code changes.
 6. Print a test summary: what passed, what failed, what was fixed.
 """
         try:
-            response = await self.open_session(prompt)
+            response = await self.open_session(
+                prompt,
+                langfuse_context={
+                    "operation": "test",
+                    "experiment_slug": experiment_slug,
+                },
+            )
             return response
         finally:
             await self.close_session()
@@ -590,7 +668,13 @@ Below is the experiment plan. Implement all required code changes.
 5. Print a review summary: approved / changes made / blockers.
 """
         try:
-            response = await self.open_session(prompt)
+            response = await self.open_session(
+                prompt,
+                langfuse_context={
+                    "operation": "review",
+                    "experiment_slug": experiment_slug,
+                },
+            )
             return response
         finally:
             await self.close_session()
@@ -620,7 +704,13 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
 6. Print a concise summary with your findings and recommendations.
 """
         try:
-            response = await self.open_session(prompt)
+            response = await self.open_session(
+                prompt,
+                langfuse_context={
+                    "operation": "analyze",
+                    "experiment_slug": experiment_slug,
+                },
+            )
             return response
         finally:
             await self.close_session()
