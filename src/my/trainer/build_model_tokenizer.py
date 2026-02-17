@@ -62,6 +62,8 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         param in AVAILABLE_OPTIMIZED_PARAMS for param in optimized_params.split(",")
     ), f"unknown optimized_params value: {optimized_params}. available ones: {AVAILABLE_OPTIMIZED_PARAMS}"
 
+    config = model.config
+
     if optimized_params == "full":
         pass
     elif optimized_params == "embeddings":
@@ -83,7 +85,6 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
     elif optimized_params == "embeddings_linear_projection":
         low_dim = training_args.embedding_low_dim
 
-        config = model.config
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
         # Replace embed_tokens with composite: high_dim (frozen) + low_dim + linear (trainable)
