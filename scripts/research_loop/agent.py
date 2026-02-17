@@ -413,10 +413,16 @@ class AgentHelper:
       via ``ClaudeSDKClient`` for iterative debug / review / coding flows
     """
 
-    def __init__(self, workdir: str, python_executable: str):
+    def __init__(
+        self,
+        workdir: str,
+        python_executable: str,
+        experiment_changes: str = "",
+    ):
         self._log = logging.getLogger("agent")
         self.workdir = workdir
         self.python_executable = python_executable
+        self.experiment_changes = experiment_changes
         self._active_client: Optional[ClaudeSDKClient] = None
         self._session_turn_count = 0  # for Langfuse per-message spans
 
@@ -426,9 +432,18 @@ class AgentHelper:
         return SYSTEM_PROMPT.format(extra_context=extra_context, workdir=self.workdir)
 
     def _experiment_context(self) -> str:
-        """Build extra-context block listing current experiment plans."""
+        """Build extra-context block: user-requested changes (highest priority), then experiment plans."""
+        parts: List[str] = []
+        if self.experiment_changes.strip():
+            parts.append(
+                "## User-requested experiment changes (HIGHEST PRIORITY)\n\n"
+                "These override experiment conclusions and observations in experiment files. "
+                "Follow these instructions first.\n\n"
+                f"{self.experiment_changes.strip()}\n"
+            )
         plans = read_all_experiment_plans(self.workdir)
-        return f"## Current experiment plans\n\n{plans}"
+        parts.append(f"## Current experiment plans\n\n{plans}")
+        return "\n".join(parts)
 
     # -- one-shot ----------------------------------------------------------
 

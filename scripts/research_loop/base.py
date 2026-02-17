@@ -122,6 +122,7 @@ class PipelineContext:
         job_timeout: int = 86400,
         max_retries: int = 3,
         experiment_goal: str = "",
+        experiment_changes: str = "",
     ):
         self.workdir = workdir
         self.python_executable = python_executable
@@ -130,6 +131,7 @@ class PipelineContext:
         self.job_timeout = job_timeout
         self.max_retries = max_retries
         self.experiment_goal = experiment_goal
+        self.experiment_changes = experiment_changes
 
         # Lazily assigned by the pipeline runner so circular imports are avoided.
         self.job_tracker: JobTracker = None  # type: ignore[assignment]

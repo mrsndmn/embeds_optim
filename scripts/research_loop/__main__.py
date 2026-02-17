@@ -55,6 +55,18 @@ ALL_STAGES = [
     "analysis",
 ]
 
+DEFAULT_STAGES = [
+    "planning",
+    "coding",
+    "testing",
+    "review",
+    "training",
+    "evaluation",
+    "results",
+    "analysis",
+]
+
+
 STAGE_MAP = {
     "hypothesis": HypothesisStage,
     "planning": ExperimentPlanningStage,
@@ -101,11 +113,11 @@ def build_args() -> argparse.Namespace:
     # Stage selection
     parser.add_argument(
         "--stages", nargs="+", default=None, metavar="STAGE",
-        choices=ALL_STAGES,
+        choices=DEFAULT_STAGES,
         help=(
             "Run only these stages (in the given order). "
-            f"Available: {', '.join(ALL_STAGES)}. "
-            "Default: all stages."
+            f"Available: {', '.join(DEFAULT_STAGES)}. "
+            "Default: all stages except hypothesis."
         ),
     )
     parser.add_argument(
@@ -129,6 +141,16 @@ def build_args() -> argparse.Namespace:
     parser.add_argument(
         "--experiment-goal", default="",
         help="High-level goal for hypothesis generation (free text).",
+    )
+    parser.add_argument(
+        "--experiment-changes",
+        "--experiment_changes",
+        dest="experiment_changes",
+        default="",
+        help=(
+            "User-requested changes for the experiment. Passed to all subagents; "
+            "takes precedence over conclusions and observations in experiment files."
+        ),
     )
 
     # Debug: run agent on a specific job's logs (no pipeline)
@@ -192,9 +214,14 @@ async def run_debug_job(args: argparse.Namespace) -> None:
         job_timeout=args.job_timeout,
         max_retries=args.max_retries,
         experiment_goal=args.experiment_goal,
+        experiment_changes=args.experiment_changes,
     )
     ctx.job_tracker = JobTracker(profile=args.profile)
-    ctx.agent = AgentHelper(workdir=workdir, python_executable=python_executable)
+    ctx.agent = AgentHelper(
+        workdir=workdir,
+        python_executable=python_executable,
+        experiment_changes=ctx.experiment_changes,
+    )
 
     try:
         logger.info("Downloading logs for job %s...", job_id)
@@ -260,9 +287,14 @@ async def async_main() -> None:
         job_timeout=args.job_timeout,
         max_retries=args.max_retries,
         experiment_goal=args.experiment_goal,
+        experiment_changes=args.experiment_changes,
     )
     ctx.job_tracker = JobTracker(profile=args.profile)
-    ctx.agent = AgentHelper(workdir=workdir, python_executable=python_executable)
+    ctx.agent = AgentHelper(
+        workdir=workdir,
+        python_executable=python_executable,
+        experiment_changes=ctx.experiment_changes,
+    )
 
     ctx.current_experiment_slug = args.experiment_slug
 
