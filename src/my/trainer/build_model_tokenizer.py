@@ -95,6 +95,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # Clone the lm_head weight to give it independent storage.
         model.lm_head.weight = nn.Parameter(model.lm_head.weight.detach().clone())
         model._tied_weights_keys = set()
+        config.tie_word_embeddings = False
         freeze_model(model)
         for p in model.lm_head.parameters():
             p.requires_grad = True
