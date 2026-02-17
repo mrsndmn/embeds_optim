@@ -13,6 +13,8 @@ import torch
 
 from transformers import AutoModelForCausalLM
 
+from my.models.llama.modeling_llama import MyLlamaForCausalLM  # noqa: F401 - register with AutoModelForCausalLM
+
 from lighteval.logging.evaluation_tracker import EvaluationTracker
 from lighteval.models.transformers.transformers_model import TransformersModel, TransformersModelConfig
 from lighteval.pipeline import ParallelismManager, Pipeline, PipelineParameters

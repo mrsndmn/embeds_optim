@@ -44,7 +44,7 @@ from transformers.utils import TransformersKwargs, auto_docstring, can_return_tu
 from transformers.utils.generic import check_model_inputs, maybe_autocast
 
 
-from my.models.llama.configuration_llama import LlamaConfig
+from my.models.llama.configuration_llama import MyLlamaConfig
 from my.trainer.loss import ForCausalLMLossFusedLinearCE
 
 
@@ -103,7 +103,7 @@ class LlamaRMSNorm(nn.Module):
 class LlamaRotaryEmbedding(nn.Module):
     inv_freq: torch.Tensor  # fix linting for `register_buffer`
 
-    def __init__(self, config: LlamaConfig, device=None):
+    def __init__(self, config: MyLlamaConfig, device=None):
         super().__init__()
         self.max_seq_len_cached = config.max_position_embeddings
         self.original_max_seq_len = config.max_position_embeddings
@@ -121,7 +121,7 @@ class LlamaRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(
-        config: LlamaConfig | None = None,
+        config: MyLlamaConfig | None = None,
         device: Optional["torch.device"] = None,
         seq_len: int | None = None,
     ) -> tuple["torch.Tensor", float]:
@@ -256,7 +256,7 @@ def eager_attention_forward(
 class LlamaAttention(nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
 
-    def __init__(self, config: LlamaConfig, layer_idx: int):
+    def __init__(self, config: MyLlamaConfig, layer_idx: int):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
@@ -324,7 +324,7 @@ class LlamaAttention(nn.Module):
 
 
 class LlamaDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config: LlamaConfig, layer_idx: int):
+    def __init__(self, config: MyLlamaConfig, layer_idx: int):
         super().__init__()
         self.hidden_size = config.hidden_size
 
@@ -370,7 +370,7 @@ class LlamaDecoderLayer(GradientCheckpointingLayer):
 
 @auto_docstring
 class LlamaPreTrainedModel(PreTrainedModel):
-    config: LlamaConfig
+    config: MyLlamaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["LlamaDecoderLayer"]
@@ -389,7 +389,7 @@ class LlamaPreTrainedModel(PreTrainedModel):
 
 @auto_docstring
 class LlamaModel(LlamaPreTrainedModel):
-    def __init__(self, config: LlamaConfig):
+    def __init__(self, config: MyLlamaConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab_size
@@ -480,6 +480,7 @@ class LlamaModel(LlamaPreTrainedModel):
 
 @auto_docstring
 class MyLlamaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+    config_class = MyLlamaConfig
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 
@@ -590,6 +591,19 @@ class LlamaForQuestionAnswering(GenericForQuestionAnswering, LlamaPreTrainedMode
 
 
 class LlamaForTokenClassification(GenericForTokenClassification, LlamaPreTrainedModel): ...
+
+
+def _register_my_llama_for_auto():
+    """Register MyLlamaForCausalLM and MyLlamaConfig with Auto classes so that
+    AutoModelForCausalLM.from_pretrained(...) loads our model for llama checkpoints.
+    """
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    AutoConfig.register(MyLlamaConfig.model_type, MyLlamaConfig)
+    AutoModelForCausalLM.register(MyLlamaConfig, MyLlamaForCausalLM)
+
+
+_register_my_llama_for_auto()
 
 
 __all__ = [
