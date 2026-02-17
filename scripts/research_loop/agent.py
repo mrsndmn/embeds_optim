@@ -339,6 +339,19 @@ def _message_to_langfuse_payload(msg: Any) -> Dict[str, Any]:
     return {"message_type": type(msg).__name__}
 
 
+def _iter_blocks(messages: List[Any]):
+    """Yield (message, block) for every block in messages (for tool span pairing)."""
+    for msg in messages:
+        if isinstance(msg, UserMessage):
+            content = msg.content
+            raw = [content] if isinstance(content, str) else content
+            for block in raw:
+                yield msg, block
+        elif isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                yield msg, block
+
+
 # ---------------------------------------------------------------------------
 # AgentHelper
 # ---------------------------------------------------------------------------
@@ -394,7 +407,7 @@ class AgentHelper:
         agent_name = lf_meta.get("operation", "oneshot")
         span_ctx = (
             lf.start_as_current_observation(
-                as_type="span",
+                as_type="agent",
                 name=f"research-loop/{agent_name}",
                 input=prompt,
                 metadata=lf_meta,
@@ -438,6 +451,31 @@ class AgentHelper:
                     )
             if root_span is not None and oneshot_messages:
                 try:
+                    # Tool spans: start on ToolUseBlock, end on ToolResultBlock
+                    pending_tools: Dict[str, Any] = {}
+                    for _msg, block in _iter_blocks(oneshot_messages):
+                        if isinstance(block, ToolUseBlock):
+                            tool_name = getattr(block, "name", "tool")
+                            tool_id = getattr(block, "id", None)
+                            tool_inp = getattr(block, "input", None) or {}
+                            obs = root_span.start_observation(
+                                name=tool_name,
+                                as_type="tool",
+                                input=tool_inp,
+                                metadata={"tool_use_id": tool_id},
+                            )
+                            if tool_id is not None:
+                                pending_tools[tool_id] = obs
+                        elif isinstance(block, ToolResultBlock):
+                            tid = getattr(block, "tool_use_id", None)
+                            obs = pending_tools.pop(tid, None) if tid else None
+                            if obs is not None:
+                                content = getattr(block, "content", None)
+                                obs.update(output=content)
+                                obs.end()
+                    for obs in pending_tools.values():
+                        obs.end()
+                    # Message spans (span = unit of work)
                     for idx, msg in enumerate(oneshot_messages):
                         payload = _message_to_langfuse_payload(msg)
                         msg_span = root_span.start_observation(
@@ -496,6 +534,7 @@ class AgentHelper:
             agent_name = lf_meta.get("operation", "session")
             session_span = lf.start_observation(
                 name=f"research-loop/{agent_name}",
+                as_type="agent",
                 input=initial_prompt[:2000],
                 metadata=lf_meta,
             )
@@ -648,6 +687,44 @@ class AgentHelper:
                     input=prompt[:2000],
                     metadata={"turn": turn_index},
                 )
+                # Generation span for this LLM turn (prompt -> response, cost)
+                gen_span = turn_span.start_observation(
+                    name="claude-turn",
+                    as_type="generation",
+                    input=prompt[:2000],
+                    model="sonnet",
+                    metadata={"turn": turn_index},
+                )
+                gen_span.update(
+                    output=response[:10000],
+                    cost_details={"total_cost": total_cost},
+                )
+                gen_span.end()
+                # Tool spans: start on ToolUseBlock, end on ToolResultBlock
+                pending_tools: Dict[str, Any] = {}
+                for _msg, block in _iter_blocks(all_messages):
+                    if isinstance(block, ToolUseBlock):
+                        tool_name = getattr(block, "name", "tool")
+                        tool_id = getattr(block, "id", None)
+                        tool_inp = getattr(block, "input", None) or {}
+                        obs = turn_span.start_observation(
+                            name=tool_name,
+                            as_type="tool",
+                            input=tool_inp,
+                            metadata={"tool_use_id": tool_id},
+                        )
+                        if tool_id is not None:
+                            pending_tools[tool_id] = obs
+                    elif isinstance(block, ToolResultBlock):
+                        tid = getattr(block, "tool_use_id", None)
+                        obs = pending_tools.pop(tid, None) if tid else None
+                        if obs is not None:
+                            content = getattr(block, "content", None)
+                            obs.update(output=content)
+                            obs.end()
+                for obs in pending_tools.values():
+                    obs.end()
+                # Message spans (span = unit of work)
                 for idx, msg in enumerate(all_messages):
                     payload = _message_to_langfuse_payload(msg)
                     msg_span = turn_span.start_observation(
