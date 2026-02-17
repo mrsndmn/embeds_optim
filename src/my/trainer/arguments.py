@@ -30,7 +30,18 @@ class MyTrainingArguments(TrainingArguments):
     learning_rate: float = field(default=3e-4)
     max_grad_norm: float = field(default=1.0)
     warmup_steps: int = field(default=1000)
-    lr_scheduler_type: str = field(default="constant_with_warmup")
+    lr_scheduler_type: str = field(default="cosine_with_min_lr")
+    lr_scheduler_kwargs: str = field(
+        default_factory=lambda: {"min_lr": 5e-5},
+        metadata={
+            "help": (
+                "Additional keyword arguments to pass to the learning rate scheduler. "
+                "Pass as JSON (recommended), e.g. --lr_scheduler_kwargs '{\"min_lr\": 0.0001}', "
+                "or as key=value pairs, e.g. --lr_scheduler_kwargs 'min_lr=0.0001'."
+            )
+        },
+    )
+
     optim: str = field(default="adamw_torch_fused")
     weight_decay: float = field(default=0.01)
 
