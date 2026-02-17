@@ -190,13 +190,14 @@ def main() -> None:
 
             if hf_model is None:
                 hf_model = AutoModelForCausalLM.from_pretrained(
-                    str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16
+                    str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16,
+                    attn_implementation="flash_attention_2",
                 )
                 print("hf_model", type(hf_model), "benchmark_group", benchmark_group)
 
             evaluation_tracker = NoopEvaluationTracker()
             pipeline_params = PipelineParameters(
-                launcher_type=ParallelismManager.NONE,
+                launcher_type=ParallelismManager.ACCELERATE,
             )
             batch_size = BENCHMARK_TO_EVAL_BATCH_SIZE.get(benchmark, None)
             max_new_tokens = BENCHMARK_TO_MAX_NEW_TOKENS.get(benchmark, None)

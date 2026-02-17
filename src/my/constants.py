@@ -14,6 +14,7 @@ PPL_BENCHMARKS = (
 # Generative Benchmarks
 GEN_BENCHMARKS = (
     'mmlu_pro',
+    'mmlu',
 )
 
 ALL_BENCHMARKS = (
@@ -30,11 +31,13 @@ BENCHMARK_GROUPS = MappingProxyType({
 BENCHMARK_TO_EVAL_BATCH_SIZE = MappingProxyType({
     "arc": 256,
     "hellaswag": 512,
-    "mmlu_pro": 32,
+    "mmlu_pro": 256,
+    "mmlu": 256,
 })
 
 BENCHMARK_TO_MAX_NEW_TOKENS = MappingProxyType({
     "mmlu_pro": 128,
+    "mmlu": 128,
 })
 
 def is_generative_bench(benchmark_name):
