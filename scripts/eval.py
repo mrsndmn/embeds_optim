@@ -179,8 +179,7 @@ def main() -> None:
         evaluation_dir = model_checkpoint / "evaluation"
         evaluation_dir.mkdir(parents=True, exist_ok=True)
 
-        hf_model = AutoModelForCausalLM.from_pretrained(str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16)
-        print("hf_model", type(hf_model), "benchmark_group", benchmark_group)
+        hf_model = None  # loaded lazily on first benchmark that needs to run
 
         for benchmark in benchmark_group:
             out_name = _benchmark_to_filename(benchmark)
@@ -188,6 +187,12 @@ def main() -> None:
             if out_path.exists() and not force:
                 print(f"Skipped (exists): {out_path}")
                 continue
+
+            if hf_model is None:
+                hf_model = AutoModelForCausalLM.from_pretrained(
+                    str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16
+                )
+                print("hf_model", type(hf_model), "benchmark_group", benchmark_group)
 
             evaluation_tracker = NoopEvaluationTracker()
             pipeline_params = PipelineParameters(
@@ -227,8 +232,9 @@ def main() -> None:
         if len(benchmark_group) > 1 and 'full_results' in locals():
             del full_results, results, pipeline, model
 
-        del hf_model
-        torch.cuda.empty_cache()
+        if hf_model is not None:
+            del hf_model
+            torch.cuda.empty_cache()
 
 if __name__ == "__main__":
     main()
