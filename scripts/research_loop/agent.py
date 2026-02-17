@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shlex
 import uuid
 from contextlib import nullcontext
 from contextvars import ContextVar
@@ -32,6 +33,12 @@ from claude_agent_sdk import (
     ToolUseBlock,
     UserMessage,
     query,
+)
+from claude_agent_sdk.types import (
+    HookContext,
+    HookInput,
+    HookJSONOutput,
+    HookMatcher,
 )
 
 from .base import read_all_experiment_plans
@@ -76,6 +83,7 @@ You are a research engineer assistant working on an ML experiments project.
 
 ## Project layout
 
+- **Current working directory**: `{workdir}`
 - **Source code**: `src/my/` (models, trainer, data, constants)
 - **Training jobs script**: `scripts/jobs/run_training.py` — defines experiment_configs, launches MLS jobs
 - **Evaluation script**: `scripts/jobs/run_evaluation.py` — launches evaluation jobs
@@ -116,9 +124,101 @@ artifacts/experiments/<experiment_name>/<model_name>/checkpoint-<step>/
 - Training uses `total_batch_size = per_device_train_batch_size * num_gpus * gradient_accumulation_steps`.
 - Recommended per_device_train_batch_size: 1B -> 4, 3B -> 2. Recommended total_batch_size: 128.
 - After code changes, always commit with a descriptive message.
+- Never run `find /` or `find / ..` from root in bash; run find in the current working directory (e.g. `find .`) instead.
 
 {extra_context}
 """
+
+
+# Pattern: find followed by whitespace and then "/" (root) as first path argument
+_FIND_FROM_ROOT_RE = re.compile(r"\bfind\s+/", re.IGNORECASE)
+
+
+async def _block_find_from_root_bash(
+    input_data: HookInput, tool_use_id: str | None, context: HookContext
+) -> HookJSONOutput:
+    """PreToolUse hook: reject Bash commands that run find from filesystem root."""
+    if input_data.get("tool_name") != "Bash":
+        return {}
+    command = input_data.get("tool_input", {}).get("command", "")
+    if _FIND_FROM_ROOT_RE.search(command):
+        logger.warning("Blocked bash command (find from root): %s", command[:200])
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    "Running find from root (e.g. find /) is not allowed. "
+                    "Use find in the current working directory (e.g. find .) instead."
+                ),
+            }
+        }
+    return {}
+
+
+def _make_block_rm_outside_project(workdir: str):
+    """Return a PreToolUse hook that denies Bash rm/rmdir/unlink outside project dir."""
+
+    project_root = Path(workdir).resolve()
+
+    def _is_path_like(token: str) -> bool:
+        if not token or token.startswith("-"):
+            return False
+        return token.startswith("/") or token == ".." or token.startswith("../") or "/" in token
+
+    def _resolve_path(token: str) -> Path:
+        p = Path(token)
+        if not p.is_absolute():
+            p = (project_root / p).resolve()
+        else:
+            p = p.resolve()
+        return p
+
+    def _is_inside_project(path: Path) -> bool:
+        try:
+            path.relative_to(project_root)
+            return True
+        except ValueError:
+            return False
+
+    async def _hook(
+        input_data: HookInput, tool_use_id: str | None, context: HookContext
+    ) -> HookJSONOutput:
+        if input_data.get("tool_name") != "Bash":
+            return {}
+        command = input_data.get("tool_input", {}).get("command", "")
+        raw = command.strip().lower()
+        if not any(x in raw for x in ("rm ", "rmdir ", "unlink ", " -delete", "-delete ")):
+            return {}
+        try:
+            tokens = shlex.split(command)
+        except ValueError:
+            tokens = command.split()
+        for token in tokens:
+            if not _is_path_like(token):
+                continue
+            try:
+                resolved = _resolve_path(token)
+                if not _is_inside_project(resolved):
+                    logger.warning(
+                        "Blocked bash command (remove outside project): %s",
+                        command[:200],
+                    )
+                    return {
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": (
+                                f"Removing files outside the project directory is not allowed. "
+                                f"Path {token!r} resolves outside {project_root!s}."
+                            ),
+                        }
+                    }
+            except (OSError, RuntimeError):
+                continue
+        return {}
+
+    return _hook
 
 
 def _build_options(
@@ -138,6 +238,17 @@ def _build_options(
         ],
         permission_mode="bypassPermissions",
         cwd=workdir,
+        hooks={
+            "PreToolUse": [
+                HookMatcher(
+                    matcher="Bash",
+                    hooks=[
+                        _block_find_from_root_bash,
+                        _make_block_rm_outside_project(workdir),
+                    ],
+                ),
+            ],
+        },
         # mcp_servers={
         #     "mls_job": {
         #         "command": python_executable,
@@ -186,7 +297,7 @@ class AgentHelper:
     # -- system prompt construction ----------------------------------------
 
     def _system_prompt(self, extra_context: str = "") -> str:
-        return SYSTEM_PROMPT.format(extra_context=extra_context)
+        return SYSTEM_PROMPT.format(extra_context=extra_context, workdir=self.workdir)
 
     def _experiment_context(self) -> str:
         """Build extra-context block listing current experiment plans."""
