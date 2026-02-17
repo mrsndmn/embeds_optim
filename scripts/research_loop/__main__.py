@@ -100,7 +100,7 @@ def build_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--job-timeout", type=int, default=86400*7,
-        help="Max seconds to wait for a batch of jobs (default: 86400*7 = 7 days).",
+        help="Max seconds to wait for a batch of jobs (default: 86400 = 24h).",
     )
     parser.add_argument(
         "--max-retries",
@@ -113,7 +113,7 @@ def build_args() -> argparse.Namespace:
     # Stage selection
     parser.add_argument(
         "--stages", nargs="+", default=None, metavar="STAGE",
-        choices=DEFAULT_STAGES,
+        choices=ALL_STAGES,
         help=(
             "Run only these stages (in the given order). "
             f"Available: {', '.join(DEFAULT_STAGES)}. "
@@ -178,7 +178,7 @@ def build_args() -> argparse.Namespace:
 
 def resolve_stages(args: argparse.Namespace) -> List[PipelineStage]:
     """Build the ordered list of stages from CLI flags."""
-    names = list(args.stages or ALL_STAGES)
+    names = list(args.stages or DEFAULT_STAGES)
 
     # --start-from: drop everything before the requested stage
     if args.start_from:
