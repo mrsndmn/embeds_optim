@@ -855,7 +855,7 @@ A pipeline stage **{stage_name}** failed. The failing MLS job name is `{job_name
 
 ## Job logs
 
-Full job logs are in this file (read it to analyse the failure):
+Full job logs are in the file below (consider this file may be large!):
 
   {log_path}
 
