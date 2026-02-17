@@ -88,7 +88,12 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             padding_idx=config.pad_token_id,
         )
         model.model.embed_tokens = composite
-        # Do not tie lm_head to embed when using linear projection
+        # Do not tie lm_head to embed when using linear projection.
+        # Also physically untie: lm_head.weight still shares storage with
+        # high_dim_embed.weight after post_init() weight tying, which causes
+        # safetensors to refuse saving (shared tensors with no declared tie).
+        # Clone the lm_head weight to give it independent storage.
+        model.lm_head.weight = nn.Parameter(model.lm_head.weight.detach().clone())
         model._tied_weights_keys = set()
         freeze_model(model)
         for p in model.lm_head.parameters():

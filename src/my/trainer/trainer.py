@@ -196,8 +196,11 @@ class MyTrainer(Trainer):
                 super().save_model(output_dir, _internal_call)
                 break
             except Exception as e:
-                print("Error in saving model", e)
-                time.sleep(300)
+                if "No space left on device" in e:
+                    print("Error in saving model", e)
+                    time.sleep(300)
+                else:
+                    raise e
         if self.is_world_process_zero():
             saved_dir = Path(output_dir or self.args.output_dir)
             if saved_dir.name.startswith("checkpoint-"):
