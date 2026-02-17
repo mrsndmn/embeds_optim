@@ -14,8 +14,12 @@ import logging
 import re
 import uuid
 from contextlib import nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+# Async-safe: current session span for Langfuse (not stored on self)
+_session_span_var: ContextVar[Any] = ContextVar("research_loop_session_span", default=None)
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -176,8 +180,6 @@ class AgentHelper:
         self.workdir = workdir
         self.python_executable = python_executable
         self._active_client: Optional[ClaudeSDKClient] = None
-        self._session_trace_span: Any = None  # Langfuse span for multi-turn session
-        self._last_prompt: str = ""  # prompt for current turn (for Langfuse generation)
 
     # -- system prompt construction ----------------------------------------
 
@@ -286,47 +288,49 @@ class AgentHelper:
         self._log.info("Opening multi-turn session…")
         lf = _langfuse()
         lf_meta = langfuse_context or {}
+        session_span = None
         if lf:
-            self._session_trace_span = lf.start_observation(
+            session_span = lf.start_observation(
                 name="research-loop/session",
                 input=initial_prompt[:2000],
                 metadata=lf_meta,
             )
             if lf_meta:
                 try:
-                    self._session_trace_span.update_trace(
+                    session_span.update_trace(
                         name=_langfuse_trace_name(langfuse_context),
                         metadata=lf_meta,
                     )
                 except Exception:  # noqa: BLE001
                     pass
-        self._last_prompt = initial_prompt
+            _session_span_var.set(session_span)
         client = ClaudeSDKClient(options=options)
         await client.connect()
         self._active_client = client
         # Send the initial prompt as a user query so the agent responds
         await client.query(initial_prompt)
-        return await self._drain_response()
+        return await self._drain_response(session_span, initial_prompt)
 
     async def send(self, prompt: str) -> str:
         """Send a follow-up message in the current session."""
         if self._active_client is None:
             raise RuntimeError("No active session — call open_session first")
+        session_span = _session_span_var.get()
 
         self._log.info("Sending follow-up to agent…")
         self._log.debug("Follow-up prompt:\n%s", prompt[:500])
-        self._last_prompt = prompt
         await self._active_client.query(prompt)
-        return await self._drain_response()
+        return await self._drain_response(session_span, prompt)
 
     async def close_session(self) -> None:
         """Disconnect the current multi-turn session."""
-        if self._session_trace_span is not None:
+        session_span = _session_span_var.get()
+        if session_span is not None:
             try:
-                self._session_trace_span.end()
+                session_span.end()
             except Exception:  # noqa: BLE001
                 pass
-            self._session_trace_span = None
+            _session_span_var.set(None)
         if self._active_client is not None:
             self._log.info("Closing agent session")
             await self._active_client.disconnect()
@@ -359,11 +363,16 @@ class AgentHelper:
 
     async def _drain_response(
         self,
+        session_span: Any,
+        prompt: str,
         timeout_seconds: float = 1800.0,
         first_message_timeout_seconds: float = 300.0,
     ) -> str:
         """Read all messages from the current session until a ResultMessage.
 
+        session_span: Langfuse session observation (or None); passed explicitly,
+            not stored on self. Its output is updated with the response.
+        prompt: The user prompt for this turn (for the generation child).
         If the stream never yields any message, raises asyncio.TimeoutError after
         first_message_timeout_seconds (default 2 min). Once at least one message
         is received, the full timeout_seconds (default 30 min) applies to the
@@ -412,19 +421,20 @@ class AgentHelper:
             return "\n".join(text_parts)
 
         response = await asyncio.wait_for(_collect(), timeout=timeout_seconds)
-        if self._session_trace_span is not None:
+        if session_span is not None:
             try:
-                gen = self._session_trace_span.start_observation(
+                gen = session_span.start_observation(
                     name="claude-turn",
                     as_type="generation",
                     model="sonnet",
-                    input=self._last_prompt[:2000],
+                    input=prompt[:2000],
                 )
                 gen.update(
                     output=response[:10000],
                     cost_details={"total_cost": total_cost},
                 )
                 gen.end()
+                session_span.update(output=response[:10000])
             except Exception:  # noqa: BLE001
                 pass
         lf = _langfuse()
