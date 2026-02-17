@@ -131,7 +131,7 @@ artifacts/experiments/<experiment_name>/<model_name>/checkpoint-<step>/
 
 
 # Pattern: find followed by whitespace and then "/" (root) as first path argument
-_FIND_FROM_ROOT_RE = re.compile(r"\bfind\s+/", re.IGNORECASE)
+_FIND_FROM_ROOT_RE = re.compile(r"\bfind\s+/(\s+|$)", re.IGNORECASE)
 
 
 async def _block_find_from_root_bash(
@@ -274,6 +274,71 @@ def _collect_text(message: Any) -> str:
     return "\n".join(parts)
 
 
+def _format_block(block: Any) -> str:
+    """Format a single content block for display/logging (text, tool use, tool result)."""
+    if isinstance(block, str):
+        return block
+    if isinstance(block, TextBlock):
+        return block.text
+    if isinstance(block, ToolUseBlock):
+        inp = getattr(block, "input", None) or {}
+        return f"[tool_use {getattr(block, 'name', '?')}] {inp!r}"
+    if isinstance(block, ToolResultBlock):
+        tid = getattr(block, "tool_use_id", "?")
+        err = getattr(block, "is_error", None)
+        content = getattr(block, "content", None)
+        if err:
+            return f"[tool_result {tid}] error=True content={content!r}"
+        return f"[tool_result {tid}] {content!r}"
+    return f"[block {type(block).__name__}]"
+
+
+def _serialize_block_for_langfuse(block: Any, max_chars: int = 2000) -> Dict[str, Any]:
+    """Serialize a single block for Langfuse (type + content preview)."""
+    if isinstance(block, str):
+        return {"type": "text", "content": block[:max_chars]}
+    if isinstance(block, TextBlock):
+        return {"type": "text", "content": (block.text or "")[:max_chars]}
+    if isinstance(block, ToolUseBlock):
+        inp = getattr(block, "input", None) or {}
+        return {
+            "type": "tool_use",
+            "name": getattr(block, "name", "?"),
+            "id": getattr(block, "id", None),
+            "input": inp,
+        }
+    if isinstance(block, ToolResultBlock):
+        content = getattr(block, "content", None)
+        if isinstance(content, str) and len(content) > max_chars:
+            content = content[:max_chars] + "..."
+        return {
+            "type": "tool_result",
+            "tool_use_id": getattr(block, "tool_use_id", "?"),
+            "is_error": getattr(block, "is_error", None),
+            "content": content,
+        }
+    return {"type": type(block).__name__}
+
+
+def _message_to_langfuse_payload(msg: Any) -> Dict[str, Any]:
+    """Serialize a message to a dict for Langfuse (role + type + blocks)."""
+    if isinstance(msg, UserMessage):
+        content = msg.content
+        raw = [content] if isinstance(content, str) else content
+        blocks = [_serialize_block_for_langfuse(b) for b in raw]
+        return {"role": "user", "message_type": "UserMessage", "blocks": blocks}
+    if isinstance(msg, AssistantMessage):
+        blocks = [_serialize_block_for_langfuse(b) for b in msg.content]
+        return {"role": "assistant", "message_type": "AssistantMessage", "blocks": blocks}
+    if isinstance(msg, ResultMessage):
+        return {
+            "role": "result",
+            "message_type": "ResultMessage",
+            "total_cost_usd": getattr(msg, "total_cost_usd", None),
+        }
+    return {"message_type": type(msg).__name__}
+
+
 # ---------------------------------------------------------------------------
 # AgentHelper
 # ---------------------------------------------------------------------------
@@ -346,6 +411,7 @@ class AgentHelper:
             if lf else nullcontext()
         )
         text_parts: List[str] = []
+        oneshot_messages: List[Any] = []
         total_cost = 0.0
         with span_ctx as root_span:
             if root_span is not None and lf_meta:
@@ -359,6 +425,7 @@ class AgentHelper:
                     pass
             with gen_ctx as gen:
                 async for message in query(prompt=prompt, options=options):
+                    oneshot_messages.append(message)
                     if isinstance(message, AssistantMessage):
                         text_parts.append(_collect_text(message))
                     elif isinstance(message, ResultMessage):
@@ -369,6 +436,25 @@ class AgentHelper:
                         output=response,
                         cost_details={"total_cost": total_cost},
                     )
+            if root_span is not None and oneshot_messages:
+                try:
+                    for idx, msg in enumerate(oneshot_messages):
+                        payload = _message_to_langfuse_payload(msg)
+                        msg_span = root_span.start_observation(
+                            name=f"message-{idx}-{payload.get('message_type', 'msg')}",
+                            as_type="span",
+                            input=payload,
+                            metadata={"message_index": idx},
+                        )
+                        msg_span.end()
+                    root_span.update(
+                        metadata={
+                            "message_count": len(oneshot_messages),
+                            "messages": [_message_to_langfuse_payload(m) for m in oneshot_messages],
+                        },
+                    )
+                except Exception as e:
+                    self._log.error("Error adding oneshot messages to Langfuse: %s", e)
 
         if lf is not None:
             try:
@@ -454,29 +540,31 @@ class AgentHelper:
             await self._active_client.disconnect()
             self._active_client = None
 
-    def _display_message(self,msg):
-        """Standardized message display function.
-
-        - UserMessage: "User: <content>"
-        - AssistantMessage: "Claude: <content>"
-        - SystemMessage: ignored
-        - ResultMessage: "Result ended" + cost if available
-        """
+    def _message_blocks(self, msg: Any) -> List[tuple]:
+        """Return list of (label, formatted_block) for every block in the message."""
+        blocks: List[tuple] = []
         if isinstance(msg, UserMessage):
-            for block in msg.content:
-                if isinstance(block, TextBlock):
-                    print(f"User: {block.text}")
+            content = msg.content
+            raw = [content] if isinstance(content, str) else content
+            for block in raw:
+                blocks.append(("User", _format_block(block)))
         elif isinstance(msg, AssistantMessage):
             for block in msg.content:
-                if isinstance(block, TextBlock):
-                    print(f"Claude: {block.text}")
-        elif isinstance(msg, SystemMessage):
-            # Ignore system messages
-            pass
-        elif isinstance(msg, ResultMessage):
-            print("Result ended")
-        else:
-            raise ValueError(f"Unknown message type: {type(msg)}")
+                blocks.append(("Claude", _format_block(block)))
+        return blocks
+
+    def _display_message(self, msg: Any) -> Any:
+        """Display and log all message content: text, tool calls, tool results."""
+        if isinstance(msg, SystemMessage):
+            return msg
+        if isinstance(msg, ResultMessage):
+            cost = getattr(msg, "total_cost_usd", None)
+            print("Result ended" + (f" (cost=${cost:.4f})" if cost is not None else ""))
+            return msg
+        blocks = self._message_blocks(msg)
+        for label, formatted in blocks:
+            print(f"{label}: {formatted}")
+            self._log.debug("%s: %s", label, formatted)
         return msg
 
     async def _drain_response(
@@ -498,11 +586,14 @@ class AgentHelper:
         """
         assert self._active_client is not None
         text_parts: List[str] = []
+        all_messages: List[Any] = []
         total_cost = 0.0
         first_message_seen = False
 
+        message_index = 0
+
         async def _collect():
-            nonlocal total_cost, first_message_seen
+            nonlocal total_cost, first_message_seen, message_index
             self._log.info(
                 "Draining response… (first message timeout=%.0fs, total=%.0fs)",
                 first_message_timeout_seconds, timeout_seconds,
@@ -529,7 +620,15 @@ class AgentHelper:
                         message = await stream.__anext__()
                 except StopAsyncIteration:
                     break
-                self._log.info("Message: %s", message)
+                message_index += 1
+                all_messages.append(message)
+                blocks = self._message_blocks(message)
+                self._log.info(
+                    "Message %d: %s (%d block(s))",
+                    message_index,
+                    type(message).__name__,
+                    len(blocks),
+                )
                 self._display_message(message)
                 if isinstance(message, AssistantMessage):
                     text_parts.append(_collect_text(message))
@@ -541,13 +640,37 @@ class AgentHelper:
         response = await asyncio.wait_for(_collect(), timeout=timeout_seconds)
         if session_span is not None:
             try:
+                turn_index = self._session_turn_count
+                self._session_turn_count += 1
+                turn_span = session_span.start_observation(
+                    name="agent-turn",
+                    as_type="span",
+                    input=prompt[:2000],
+                    metadata={"turn": turn_index},
+                )
+                for idx, msg in enumerate(all_messages):
+                    payload = _message_to_langfuse_payload(msg)
+                    msg_span = turn_span.start_observation(
+                        name=f"message-{idx}-{payload.get('message_type', 'msg')}",
+                        as_type="span",
+                        input=payload,
+                        metadata={"message_index": idx},
+                    )
+                    msg_span.end()
+                turn_span.update(
+                    output=response[:10000],
+                    metadata={
+                        "message_count": len(all_messages),
+                        "messages": [_message_to_langfuse_payload(m) for m in all_messages],
+                    },
+                )
+                turn_span.end()
                 session_span.update(
                     output=response[:10000],
                     cost_details={"total_cost": total_cost},
                 )
             except Exception as e:
-                self._log.error("Error updating session span: %s", e)
-                pass
+                self._log.error("Error updating Langfuse turn/messages: %s", e)
         lf = _langfuse()
         if lf is not None:
             try:
