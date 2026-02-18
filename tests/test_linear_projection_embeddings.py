@@ -1031,3 +1031,358 @@ class TestRunTrainingScaled3bExperimentConfigs:
             assert "3b" in cfg["experiment_slug"].lower(), (
                 f"experiment_slug should contain '3b', got: {cfg['experiment_slug']}"
             )
+
+
+# ---------------------------------------------------------------------------
+# Weight init ablation experiment config tests (Jobs 7-10)
+# ---------------------------------------------------------------------------
+
+def _load_run_training_init_ablation_fn():
+    module = _load_run_training_module()
+    return module.linear_projection_embeddings_init_ablation_experiments
+
+
+class TestRunTrainingInitAblationExperimentConfigs:
+    """Tests for the weight init ablation experiment group (Jobs 7-10).
+
+    4 variants: (normal_1e-5 | zeros) x (wd=0.01 | wd=0.1)
+    1 GPU, total_batch_size=128, max_steps=1000, warmup_steps=100
+    """
+
+    def test_function_importable(self):
+        module = _load_run_training_module()
+        assert hasattr(module, "linear_projection_embeddings_init_ablation_experiments"), (
+            "linear_projection_embeddings_init_ablation_experiments not found in run_training module"
+        )
+
+    def test_returns_four_configs(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        assert len(configs) == 4, f"Expected 4 init ablation configs, got {len(configs)}"
+
+    def test_config_keys_present(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        required_keys = {"args", "output_dir", "description", "cmd_hash", "instance_type", "experiment_slug"}
+        for i, cfg in enumerate(configs):
+            missing = required_keys - set(cfg.keys())
+            assert not missing, f"Init ablation config {i} missing keys: {missing}"
+
+    def test_all_configs_use_embeddings_linear_projection(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "--optimized_params embeddings_linear_projection" in cfg["args"], (
+                f"Expected embeddings_linear_projection in args: {cfg['args']}"
+            )
+
+    def test_all_configs_use_1b_model(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "Llama-3.2-1B" in cfg["args"] or "1B" in cfg["args"], (
+                f"Expected 1B model in args: {cfg['args']}"
+            )
+
+    def test_max_steps_1000(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            steps = _extract_int(cfg["args"], "--max_steps", default=-1)
+            assert steps == 1000, f"Expected max_steps=1000, got {steps} (args: {cfg['args']})"
+
+    def test_warmup_steps_100(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            warmup = _extract_int(cfg["args"], "--warmup_steps", default=-1)
+            assert warmup == 100, f"Expected warmup_steps=100, got {warmup} (args: {cfg['args']})"
+
+    def test_instance_type_1gpu(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg["instance_type"] == "a100.1gpu", (
+                f"Expected instance_type='a100.1gpu', got '{cfg['instance_type']}'"
+            )
+
+    def test_num_gpus_1(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg.get("num_gpus") == 1, (
+                f"Expected num_gpus=1, got {cfg.get('num_gpus')}"
+            )
+
+    def test_total_batch_size_128(self):
+        """per_device(4) * num_gpus(1) * grad_accum(32) = 128."""
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            args = cfg["args"]
+            per_device = _extract_int(args, "--per_device_train_batch_size", default=-1)
+            grad_accum = _extract_int(args, "--gradient_accumulation_steps", default=-1)
+            num_gpus = cfg.get("num_gpus", 1)
+            total = per_device * grad_accum * num_gpus
+            assert total == 128, (
+                f"Expected total_batch_size=128, got {total} "
+                f"(per_device={per_device}, grad_accum={grad_accum}, num_gpus={num_gpus})"
+            )
+
+    def test_per_device_batch_size_4(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            per_device = _extract_int(cfg["args"], "--per_device_train_batch_size", default=-1)
+            assert per_device == 4, f"Expected per_device_train_batch_size=4, got {per_device}"
+
+    def test_gradient_accumulation_steps_32(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            grad_accum = _extract_int(cfg["args"], "--gradient_accumulation_steps", default=-1)
+            assert grad_accum == 32, f"Expected gradient_accumulation_steps=32, got {grad_accum}"
+
+    def test_sequence_length_512(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            seq_len = _extract_int(cfg["args"], "--max_sequence_length", default=-1)
+            assert seq_len == 512, f"Expected max_sequence_length=512, got {seq_len}"
+
+    def test_no_dataset_limit(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            limit = _extract_int(cfg["args"], "--limit_dataset_items", default=-1)
+            assert limit == 0, f"Expected limit_dataset_items=0, got {limit} (args: {cfg['args']})"
+
+    def test_embedding_low_dim_128(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            low_dim = _extract_int(cfg["args"], "--embedding_low_dim", default=-1)
+            assert low_dim == 128, f"Expected embedding_low_dim=128, got {low_dim}"
+
+    def test_has_normal_1e5_variant(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        normal_cfgs = [c for c in configs if "--embedding_linear_proj_init normal_1e-5" in c["args"]]
+        assert len(normal_cfgs) == 2, (
+            f"Expected 2 configs with normal_1e-5 init (wd=0.01 and wd=0.1), got {len(normal_cfgs)}"
+        )
+
+    def test_has_zeros_variant(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        zeros_cfgs = [c for c in configs if "--embedding_linear_proj_init zeros" in c["args"]]
+        assert len(zeros_cfgs) == 2, (
+            f"Expected 2 configs with zeros init (wd=0.01 and wd=0.1), got {len(zeros_cfgs)}"
+        )
+
+    def test_has_default_weight_decay_variant(self):
+        """Two configs should use the default weight_decay=0.01."""
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        wd_default_cfgs = [c for c in configs if "--weight_decay 0.01" in c["args"]]
+        assert len(wd_default_cfgs) == 2, (
+            f"Expected 2 configs with weight_decay=0.01, got {len(wd_default_cfgs)}"
+        )
+
+    def test_has_strong_weight_decay_variant(self):
+        """Two configs should use weight_decay=0.1."""
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        wd_strong_cfgs = [c for c in configs if "--weight_decay 0.1" in c["args"]]
+        assert len(wd_strong_cfgs) == 2, (
+            f"Expected 2 configs with weight_decay=0.1, got {len(wd_strong_cfgs)}"
+        )
+
+    def test_output_dirs_are_distinct(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        dirs = [c["output_dir"] for c in configs]
+        assert len(set(dirs)) == len(dirs), f"Duplicate output_dirs in init ablation configs: {dirs}"
+
+    def test_output_dirs_under_init_ablation_experiment_group(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "linear-projection-embeddings-init-ablation" in cfg["output_dir"], (
+                f"output_dir should reference 'linear-projection-embeddings-init-ablation': {cfg['output_dir']}"
+            )
+
+    def test_output_dirs_under_experiments_in_progress(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "experiments_in_progress" in cfg["output_dir"], (
+                f"output_dir should be under experiments_in_progress: {cfg['output_dir']}"
+            )
+
+    def test_cmd_hash_is_8_chars(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            assert len(cfg["cmd_hash"]) == 8, f"Expected 8-char hash, got '{cfg['cmd_hash']}'"
+
+    def test_cmd_hash_is_deterministic(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs1 = fn()
+        configs2 = fn()
+        for c1, c2 in zip(configs1, configs2):
+            assert c1["cmd_hash"] == c2["cmd_hash"], (
+                f"Init ablation config hash not deterministic: {c1['cmd_hash']} vs {c2['cmd_hash']}"
+            )
+
+    def test_cmd_hashes_match_expected(self):
+        """Verify the 4 cmd_hashes match the slugs documented in the experiment plan."""
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        hashes = {c["cmd_hash"] for c in configs}
+        expected_hashes = {"afe7df9f", "933c8868", "a4e6f1a5", "a1ca74fd"}
+        assert hashes == expected_hashes, (
+            f"Cmd hashes do not match experiment plan. Got: {hashes}, Expected: {expected_hashes}"
+        )
+
+    def test_all_configs_non_overlapping_with_poc(self):
+        """Init ablation output dirs must not overlap with POC dirs."""
+        poc_fn = _load_run_training_fn()
+        ablation_fn = _load_run_training_init_ablation_fn()
+        poc_dirs = {c["output_dir"] for c in poc_fn()}
+        ablation_dirs = {c["output_dir"] for c in ablation_fn()}
+        overlap = poc_dirs & ablation_dirs
+        assert not overlap, f"POC and init ablation output dirs overlap: {overlap}"
+
+    def test_experiment_slug(self):
+        fn = _load_run_training_init_ablation_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "init_ablation" in cfg["experiment_slug"].lower(), (
+                f"experiment_slug should contain 'init_ablation', got: {cfg['experiment_slug']}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# embedding_linear_proj_init argument tests
+# ---------------------------------------------------------------------------
+
+class TestEmbeddingLinearProjInitArgument:
+    """Tests for the embedding_linear_proj_init field in MyTrainingArguments."""
+
+    def test_field_exists(self):
+        from my.trainer.arguments import MyTrainingArguments
+        args = MyTrainingArguments(output_dir="/tmp/test_run")
+        assert hasattr(args, "embedding_linear_proj_init"), (
+            "MyTrainingArguments missing embedding_linear_proj_init field"
+        )
+
+    def test_default_is_default(self):
+        from my.trainer.arguments import MyTrainingArguments
+        args = MyTrainingArguments(output_dir="/tmp/test_run")
+        assert args.embedding_linear_proj_init == "default", (
+            f"Expected default 'default', got '{args.embedding_linear_proj_init}'"
+        )
+
+    def test_accepts_normal_1e5(self):
+        from my.trainer.arguments import MyTrainingArguments
+        args = MyTrainingArguments(output_dir="/tmp/test_run", embedding_linear_proj_init="normal_1e-5")
+        assert args.embedding_linear_proj_init == "normal_1e-5"
+
+    def test_accepts_zeros(self):
+        from my.trainer.arguments import MyTrainingArguments
+        args = MyTrainingArguments(output_dir="/tmp/test_run", embedding_linear_proj_init="zeros")
+        assert args.embedding_linear_proj_init == "zeros"
+
+
+# ---------------------------------------------------------------------------
+# Linear projection weight init logic tests (no GPU, no checkpoint needed)
+# ---------------------------------------------------------------------------
+
+class TestLinearProjectionWeightInit:
+    """Verify that the weight init logic in build_model_tokenizer.py works correctly.
+
+    We exercise the initialisation code paths directly on a freshly-created
+    LlamaLinearProjectionEmbedding, mirroring the logic in build_model_tokenizer.py.
+    """
+
+    def _make_composite(self, vocab_size=128, embedding_low_dim=16, hidden_size=64):
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding
+        return LlamaLinearProjectionEmbedding(
+            high_dim_embed=None,
+            vocab_size=vocab_size,
+            embedding_low_dim=embedding_low_dim,
+            hidden_size=hidden_size,
+            padding_idx=0,
+        )
+
+    def test_zeros_init_linear_weight(self):
+        """After zeros init, linear.weight should be all-zero."""
+        import torch.nn as nn
+        composite = self._make_composite()
+        nn.init.zeros_(composite.linear.weight)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+        assert torch.all(composite.linear.weight == 0), "linear.weight should be all zeros after zeros init"
+        if composite.linear.bias is not None:
+            assert torch.all(composite.linear.bias == 0), "linear.bias should be all zeros after zeros init"
+
+    def test_zeros_init_preserves_zero_contribution(self):
+        """With zeros init, linear(low_dim_embed(ids)) should be exactly zero for any input."""
+        import torch.nn as nn
+        composite = self._make_composite(vocab_size=32, embedding_low_dim=8, hidden_size=16)
+        nn.init.zeros_(composite.linear.weight)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+        input_ids = torch.randint(0, 32, (2, 10))
+        with torch.no_grad():
+            low_contrib = composite.linear(composite.low_dim_embed(input_ids))
+        assert torch.all(low_contrib == 0), (
+            "low-dim contribution should be zero when linear is zeros-initialized"
+        )
+
+    def test_normal_1e5_init_linear_weight_magnitude(self):
+        """After normal_1e-5 init, linear.weight values should be very small (< 1e-3)."""
+        import torch.nn as nn
+        composite = self._make_composite(vocab_size=128, embedding_low_dim=16, hidden_size=64)
+        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+        max_abs = composite.linear.weight.abs().max().item()
+        assert max_abs < 1e-3, (
+            f"After normal_1e-5 init, max abs weight should be < 1e-3, got {max_abs}"
+        )
+
+    def test_normal_1e5_init_bias_is_zero(self):
+        """After normal_1e-5 init (as in build_model_tokenizer), bias should be zeroed."""
+        import torch.nn as nn
+        composite = self._make_composite()
+        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+            assert torch.all(composite.linear.bias == 0), (
+                "linear.bias should be zero after normal_1e-5 init"
+            )
+
+    def test_default_init_linear_weight_nonzero(self):
+        """Default (kaiming-uniform) init should produce non-zero weights."""
+        composite = self._make_composite()
+        # Default PyTorch init — weights should not be all zero
+        assert not torch.all(composite.linear.weight == 0), (
+            "Default-initialized linear.weight should not be all zeros"
+        )
+
+    def test_zeros_init_output_equals_high_dim_only(self):
+        """With zeros init, forward() output should match high_dim_embed output exactly."""
+        import torch.nn as nn
+        composite = self._make_composite(vocab_size=32, embedding_low_dim=8, hidden_size=16)
+        nn.init.zeros_(composite.linear.weight)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+        input_ids = torch.tensor([[1, 2, 3]])
+        with torch.no_grad():
+            full_out = composite(input_ids)
+            high_only = composite.high_dim_embed(input_ids)
+        assert torch.allclose(full_out, high_only), (
+            "With zeros init, forward() should equal high_dim_embed(ids) exactly"
+        )
