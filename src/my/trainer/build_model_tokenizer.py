@@ -84,6 +84,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             p.requires_grad = True
     elif optimized_params == "embeddings_linear_projection":
         low_dim = training_args.embedding_low_dim
+        proj_init = getattr(training_args, "embedding_linear_proj_init", "default")
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -96,6 +97,21 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             hidden_size=config.hidden_size,
             padding_idx=config.pad_token_id,
         )
+
+        # Apply custom initialisation to the linear projection layer
+        if proj_init == "zeros":
+            nn.init.zeros_(composite.linear.weight)
+            if composite.linear.bias is not None:
+                nn.init.zeros_(composite.linear.bias)
+            print(f"[build_model] linear projection init: zeros")
+        elif proj_init == "normal_1e-5":
+            nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+            if composite.linear.bias is not None:
+                nn.init.zeros_(composite.linear.bias)
+            print(f"[build_model] linear projection init: normal(mean=0, std=1e-5)")
+        else:  # "default" — keep PyTorch kaiming-uniform
+            print(f"[build_model] linear projection init: default (kaiming-uniform)")
+
         model.model.embed_tokens = composite
         # Do not tie lm_head to embed when using linear projection.
         _untie_lm_head_embeds(model, config)

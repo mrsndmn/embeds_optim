@@ -76,3 +76,15 @@ class MyTrainingArguments(TrainingArguments):
     model_checkpoint: str = field(default="")
     optimized_params: str = field(default="full")  # see AVAILABLE_OPTIMIZED_PARAMS
     embedding_low_dim: int = field(default=128)
+    embedding_linear_proj_init: str = field(
+        default="default",
+        metadata={
+            "help": (
+                "Weight initialisation strategy for the low-dim linear projection. "
+                "Options: 'default' (PyTorch default kaiming-uniform), "
+                "'normal_1e-5' (normal, mean=0, std=1e-5), "
+                "'zeros' (zero-initialised weights and bias). "
+                "Only used when optimized_params=='embeddings_linear_projection'."
+            )
+        },
+    )
