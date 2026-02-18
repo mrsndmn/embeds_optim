@@ -17,4 +17,5 @@ requests
 dotenv
 langfuse
 
+Pillow
 pandoc

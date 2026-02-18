@@ -2,8 +2,8 @@
 """
 Render a markdown table to PNG using pandoc.
 
-Requires: pandoc, wkhtmltoimage (from wkhtmltopdf package).
-Install: apt-get install pandoc wkhtmltopdf  (or equivalent).
+Requires: pandoc, wkhtmltoimage (from wkhtmltopdf package), Pillow.
+Install: apt-get install pandoc wkhtmltopdf  (or equivalent); pip install Pillow.
 """
 
 import argparse
@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from PIL import Image
 
 
 TABLE = """
@@ -29,9 +31,28 @@ TABLE = """
 
 _STYLE_BLOCK = """
 <style>
-  body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 16px; }
-  table { border-collapse: collapse; width: 100%; font-size: 14px; }
-  th, td { border: 1px solid #cbd5e1; padding: 10px 12px; text-align: left; }
+  body {
+    font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+    margin: 16px;
+    width: fit-content;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    max-width: 100%;
+    font-size: 14px;
+    table-layout: auto;
+    box-sizing: border-box;
+  }
+  th, td {
+    border: 1px solid #cbd5e1;
+    padding: 10px 12px;
+    text-align: left;
+    box-sizing: border-box;
+    white-space: nowrap;
+  }
   th { background: #94a3b8; color: #1e293b; font-weight: 600; }
   th:nth-child(n+3), td:nth-child(n+3) { text-align: right; }
   tbody tr:nth-child(even) { background: #f1f5f9; }
@@ -47,7 +68,21 @@ _SCRIPT_BLOCK = """
   if (!table || !table.tBodies.length) return;
   var rows = table.tBodies[0].rows;
   var numCols = rows[0].cells.length;
-  for (var col = 2; col < numCols; col++) {
+
+  function isNumericalColumn(col) {
+    var hasNumber = false;
+    for (var r = 0; r < rows.length; r++) {
+      var text = (rows[r].cells[col].textContent || '').trim().replace(/,/g, '');
+      if (text === '') continue;
+      var n = parseFloat(text);
+      if (isNaN(n)) return false;
+      hasNumber = true;
+    }
+    return hasNumber;
+  }
+
+  for (var col = 0; col < numCols; col++) {
+    if (!isNumericalColumn(col)) continue;
     var values = [];
     for (var r = 0; r < rows.length; r++) {
       var text = (rows[r].cells[col].textContent || '').trim().replace(/,/g, '');
@@ -59,9 +94,60 @@ _SCRIPT_BLOCK = """
       if (values[r] === maxVal) rows[r].cells[col].classList.add('best');
     }
   }
+
+  if (table) {
+    var body = document.body;
+    var tableWidth = table.scrollWidth;
+    var margin = 2 * 16;
+    var adaptiveWidth = tableWidth + margin;
+    body.style.width = adaptiveWidth + 'px';
+    body.style.maxWidth = '100%';
+  }
 })();
 </script>
 """
+
+
+def _is_white(pixel: tuple[int, int, int], white_threshold: int) -> bool:
+    r, g, b = pixel
+    return r >= white_threshold and g >= white_threshold and b >= white_threshold
+
+
+def _crop_right_white_padding(
+    path: Path,
+    white_threshold: int = 250,
+    margin: int = 1,
+) -> None:
+    """Crop image in-place so right white padding equals left white padding."""
+    img = Image.open(path).convert("RGB")
+    w, h = img.size
+    pixels = img.load()
+
+    left_padding = 0
+    for x in range(w):
+        for y in range(h):
+            if not _is_white(pixels[x, y], white_threshold):
+                break
+        else:
+            left_padding = x + 1
+            continue
+        break
+
+    right_content = -1
+    for x in range(w - 1, -1, -1):
+        for y in range(h):
+            if not _is_white(pixels[x, y], white_threshold):
+                right_content = x
+                break
+        else:
+            continue
+        break
+
+    if right_content < 0:
+        return
+    new_width = right_content + margin + left_padding
+    if new_width < w:
+        img.crop((0, 0, new_width, h)).save(path)
 
 
 def md_table_to_png(
@@ -137,6 +223,7 @@ def md_table_to_png(
             if result.returncode != 0:
                 raise RuntimeError(f"wkhtmltoimage error: {result.stderr}")
 
+            _crop_right_white_padding(output_path)
             return output_path
         finally:
             if html_path.exists():
