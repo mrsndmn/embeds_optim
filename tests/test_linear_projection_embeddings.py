@@ -672,6 +672,11 @@ def _load_run_training_scaled_fn():
     return module.linear_projection_embeddings_scaled_experiments
 
 
+def _load_run_training_scaled_3b_fn():
+    module = _load_run_training_module()
+    return module.linear_projection_embeddings_scaled_3b_experiments
+
+
 def _extract_int(args_str: str, flag: str, default: int) -> int:
     """Parse integer value for a CLI flag from an args string."""
     parts = args_str.split()
@@ -835,3 +840,194 @@ class TestRunTrainingScaledExperimentConfigs:
         assert "--embedding_low_dim 128" in lp_cfg["args"], (
             f"Expected '--embedding_low_dim 128' in args: {lp_cfg['args']}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Scaled 3B experiment config tests (linear_projection_embeddings_scaled_3b_experiments)
+# ---------------------------------------------------------------------------
+
+class TestRunTrainingScaled3bExperimentConfigs:
+    """Tests for the 3B scaled (4-GPU, 10k steps, no dataset limit) experiment group."""
+
+    def test_function_importable(self):
+        module = _load_run_training_module()
+        assert hasattr(module, "linear_projection_embeddings_scaled_3b_experiments"), (
+            "linear_projection_embeddings_scaled_3b_experiments not found in run_training module"
+        )
+
+    def test_returns_two_configs(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        assert len(configs) == 2, f"Expected 2 scaled-3b experiment configs, got {len(configs)}"
+
+    def test_config_keys_present(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        required_keys = {"args", "output_dir", "description", "cmd_hash", "instance_type", "experiment_slug"}
+        for i, cfg in enumerate(configs):
+            missing = required_keys - set(cfg.keys())
+            assert not missing, f"Scaled-3B config {i} missing keys: {missing}"
+
+    def test_linear_projection_config_present(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        lp_cfg = next((c for c in configs if "embeddings_linear_projection" in c["args"]), None)
+        assert lp_cfg is not None, "No 3B scaled config with 'embeddings_linear_projection' found"
+
+    def test_baseline_config_present(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        base_cfg = next((c for c in configs if "embeddings_linear_projection" not in c["args"]), None)
+        assert base_cfg is not None, "No 3B scaled baseline (embeddings) config found"
+        assert "--optimized_params embeddings" in base_cfg["args"]
+
+    def test_uses_llama_3b_model(self):
+        """All configs must use the 3B model checkpoint."""
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "3B" in cfg["args"] or "3b" in cfg["args"].lower(), (
+                f"Expected 3B model in args: {cfg['args']}"
+            )
+
+    def test_max_steps_10000(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            steps = _extract_int(cfg["args"], "--max_steps", default=-1)
+            assert steps == 10000, f"Expected max_steps=10000, got {steps} (args: {cfg['args']})"
+
+    def test_no_dataset_limit(self):
+        """limit_dataset_items must be 0 (no limit) for the 3B scaled experiment."""
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            limit = _extract_int(cfg["args"], "--limit_dataset_items", default=-1)
+            assert limit == 0, f"Expected limit_dataset_items=0, got {limit} (args: {cfg['args']})"
+
+    def test_sequence_length_2048(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            seq_len = _extract_int(cfg["args"], "--max_sequence_length", default=-1)
+            assert seq_len == 2048, f"Expected max_sequence_length=2048, got {seq_len}"
+
+    def test_instance_type_4gpu(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg["instance_type"] == "a100.4gpu", (
+                f"Expected instance_type='a100.4gpu', got '{cfg['instance_type']}'"
+            )
+
+    def test_num_gpus_4(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg.get("num_gpus") == 4, (
+                f"Expected num_gpus=4, got {cfg.get('num_gpus')}"
+            )
+
+    def test_per_device_batch_size_2(self):
+        """Recommended per_device_train_batch_size for 3B is 2."""
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            per_device = _extract_int(cfg["args"], "--per_device_train_batch_size", default=-1)
+            assert per_device == 2, (
+                f"Expected per_device_train_batch_size=2 for 3B model, got {per_device}"
+            )
+
+    def test_gradient_accumulation_steps_6(self):
+        """gradient_accumulation_steps=6 maintains total_batch_size=48 with per_device=2, num_gpus=4."""
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            grad_accum = _extract_int(cfg["args"], "--gradient_accumulation_steps", default=-1)
+            assert grad_accum == 6, (
+                f"Expected gradient_accumulation_steps=6 for 3B model, got {grad_accum}"
+            )
+
+    def test_total_batch_size_approx_100k_tokens(self):
+        """per_device(2) * num_gpus(4) * grad_accum(6) = 48 seqs × 2048 tokens ≈ 98304."""
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            args = cfg["args"]
+            per_device = _extract_int(args, "--per_device_train_batch_size", default=2)
+            grad_accum = _extract_int(args, "--gradient_accumulation_steps", default=6)
+            num_gpus = cfg.get("num_gpus", 4)
+            total_seqs = per_device * grad_accum * num_gpus
+            seq_len = _extract_int(args, "--max_sequence_length", default=2048)
+            token_batch = total_seqs * seq_len
+            assert total_seqs == 48, (
+                f"Expected 48 sequences per batch, got {total_seqs} "
+                f"(per_device={per_device}, grad_accum={grad_accum}, num_gpus={num_gpus})"
+            )
+            assert token_batch == 98304, (
+                f"Expected token_batch=98304, got {token_batch}"
+            )
+
+    def test_output_dirs_are_distinct(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        dirs = [c["output_dir"] for c in configs]
+        assert len(set(dirs)) == len(dirs), f"Duplicate output_dirs in 3B scaled configs: {dirs}"
+
+    def test_output_dirs_under_scaled_3b_experiment_group(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "linear-projection-embeddings-scaled-3b" in cfg["output_dir"], (
+                f"output_dir should reference 'linear-projection-embeddings-scaled-3b': {cfg['output_dir']}"
+            )
+
+    def test_output_dirs_under_experiments_in_progress(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "experiments_in_progress" in cfg["output_dir"], (
+                f"output_dir should be under experiments_in_progress: {cfg['output_dir']}"
+            )
+
+    def test_3b_and_scaled_1b_output_dirs_non_overlapping(self):
+        """3B and 1B scaled output dirs must be in different subdirectories."""
+        scaled_1b_fn = _load_run_training_scaled_fn()
+        scaled_3b_fn = _load_run_training_scaled_3b_fn()
+        scaled_1b_dirs = {c["output_dir"] for c in scaled_1b_fn()}
+        scaled_3b_dirs = {c["output_dir"] for c in scaled_3b_fn()}
+        overlap = scaled_1b_dirs & scaled_3b_dirs
+        assert not overlap, f"1B scaled and 3B scaled output dirs overlap: {overlap}"
+
+    def test_cmd_hash_is_8_chars(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            assert len(cfg["cmd_hash"]) == 8, f"Expected 8-char hash, got '{cfg['cmd_hash']}'"
+
+    def test_cmd_hash_is_deterministic(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs1 = fn()
+        configs2 = fn()
+        for c1, c2 in zip(configs1, configs2):
+            assert c1["cmd_hash"] == c2["cmd_hash"], (
+                f"3B scaled config hash not deterministic: {c1['cmd_hash']} vs {c2['cmd_hash']}"
+            )
+
+    def test_linear_projection_config_has_embedding_low_dim(self):
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        lp_cfg = next((c for c in configs if "embeddings_linear_projection" in c["args"]), None)
+        assert lp_cfg is not None
+        assert "--embedding_low_dim 128" in lp_cfg["args"], (
+            f"Expected '--embedding_low_dim 128' in args: {lp_cfg['args']}"
+        )
+
+    def test_experiment_slug_is_3b(self):
+        """experiment_slug should distinguish 3B from 1B experiments."""
+        fn = _load_run_training_scaled_3b_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "3b" in cfg["experiment_slug"].lower(), (
+                f"experiment_slug should contain '3b', got: {cfg['experiment_slug']}"
+            )
