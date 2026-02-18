@@ -283,72 +283,77 @@ async def async_main() -> None:
     logger.info("  timeout:    %ds", args.job_timeout)
     logger.info("  retries:    %d", args.max_retries)
 
-    ctx = PipelineContext(
-        workdir=workdir,
-        python_executable=python_executable,
-        profile=args.profile,
-        poll_interval=args.poll_interval,
-        job_timeout=args.job_timeout,
-        max_retries=args.max_retries,
-        experiment_goal=args.experiment_goal,
-        experiment_changes=args.experiment_changes,
-    )
-    ctx.job_tracker = JobTracker(profile=args.profile)
-    ctx.agent = AgentHelper(
-        workdir=workdir,
-        python_executable=python_executable,
-        experiment_changes=ctx.experiment_changes,
-    )
+    if args.experiment_changes:
+        logger.info("\n\nChanges:    %s", args.experiment_changes)
 
-    ctx.current_experiment_slug = args.experiment_slug
+        ctx = PipelineContext(
+            workdir=workdir,
+            python_executable=python_executable,
+            profile=args.profile,
+            poll_interval=args.poll_interval,
+            job_timeout=args.job_timeout,
+            max_retries=args.max_retries,
+            experiment_goal=args.experiment_goal,
+            experiment_changes=args.experiment_changes,
+        )
+        ctx.job_tracker = JobTracker(profile=args.profile)
+        ctx.agent = AgentHelper(
+            workdir=workdir,
+            python_executable=python_executable,
+            experiment_changes=ctx.experiment_changes,
+        )
 
-    # First run: apply --start-from and --skip
-    stage_names = list(args.stages or DEFAULT_STAGES)
-    stages = resolve_stages(
-        stage_names,
-        skip=args.skip,
-        start_from=args.start_from,
-    )
-    logger.info("  stages:     %s", " -> ".join([s.name for s in stages]))
+        ctx.current_experiment_slug = args.experiment_slug
 
-    pipeline = ResearchPipeline(stages=stages)
-    results = await pipeline.run(ctx)
+        # First run: apply --start-from and --skip
+        stage_names = list(args.stages or DEFAULT_STAGES)
+        stages = resolve_stages(
+            stage_names,
+            skip=args.skip,
+            start_from=args.start_from,
+        )
+        logger.info("  stages:     %s", " -> ".join([s.name for s in stages]))
 
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
-    try:
-        # Telegram configured: poll for /experiment_changes; rerun all DEFAULT_STAGES on command
-        # Prime offset so we only process messages sent after pipeline started
-        offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
-        poll_timeout = 30
-        while True:
-            offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
-            for text, message_id in messages:
-                desc = parse_experiment_changes_command(text)
-                if desc is None:
-                    continue
-                set_message_reaction(token, chat_id, message_id)
-                logger.info("Received /experiment_changes: %s", desc[:200])
-                ctx.experiment_changes = desc
-                ctx.agent.experiment_changes = desc
-                stages_rerun = resolve_stages(
-                    DEFAULT_STAGES,
-                    skip=[],
-                    start_from=None,
-                )
-                logger.info("Rerunning all default stages: %s", " -> ".join([s.name for s in stages_rerun]))
-                pipeline_rerun = ResearchPipeline(stages=stages_rerun)
-                results_rerun = await pipeline_rerun.run(ctx)
-                any_failed = any(
-                    r.status == StageStatus.FAILED for r in results_rerun.values()
-                )
-                if any_failed:
-                    logger.error("Rerun finished with failures")
-                else:
-                    logger.info("Rerun finished successfully")
-            # Continue polling
-    finally:
-        await ctx.agent.close_session()
+        pipeline = ResearchPipeline(stages=stages)
+        results = await pipeline.run(ctx)
+    else:
+        logger.info("\n\nNo changes requested, polling for /experiment_changes...")
+
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+        try:
+            # Telegram configured: poll for /experiment_changes; rerun all DEFAULT_STAGES on command
+            # Prime offset so we only process messages sent after pipeline started
+            offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
+            poll_timeout = 30
+            while True:
+                offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
+                for text, message_id in messages:
+                    desc = parse_experiment_changes_command(text)
+                    if desc is None:
+                        continue
+                    set_message_reaction(token, chat_id, message_id)
+                    logger.info("Received /experiment_changes: %s", desc[:200])
+                    ctx.experiment_changes = desc
+                    ctx.agent.experiment_changes = desc
+                    stages_rerun = resolve_stages(
+                        DEFAULT_STAGES,
+                        skip=[],
+                        start_from=None,
+                    )
+                    logger.info("Rerunning all default stages: %s", " -> ".join([s.name for s in stages_rerun]))
+                    pipeline_rerun = ResearchPipeline(stages=stages_rerun)
+                    results_rerun = await pipeline_rerun.run(ctx)
+                    any_failed = any(
+                        r.status == StageStatus.FAILED for r in results_rerun.values()
+                    )
+                    if any_failed:
+                        logger.error("Rerun finished with failures")
+                    else:
+                        logger.info("Rerun finished successfully")
+                # Continue polling
+        finally:
+            await ctx.agent.close_session()
 
 
 def main() -> None:
