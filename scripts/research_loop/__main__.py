@@ -26,8 +26,13 @@ from .base import PipelineContext, PipelineStage, StageStatus, setup_logging
 from .job_tracker import JobTracker
 from .pipeline import ResearchPipeline
 from .telegram_notify import (
+    get_telegram_admin_user_ids,
     get_updates,
+    HELP_MESSAGE,
     parse_experiment_changes_command,
+    parse_help_command,
+    parse_q_command,
+    send_telegram_reply,
     set_message_reaction,
 )
 from .stages import (
@@ -317,18 +322,72 @@ async def async_main() -> None:
         pipeline = ResearchPipeline(stages=stages)
         results = await pipeline.run(ctx)
     else:
-        logger.info("\n\nNo changes requested, polling for /experiment_changes...")
+        logger.info("\n\nNo changes requested, polling for Telegram commands...")
+
+        # Build context and agent for polling (used by /experiment_changes and /q)
+        ctx = PipelineContext(
+            workdir=workdir,
+            python_executable=python_executable,
+            profile=args.profile,
+            poll_interval=args.poll_interval,
+            job_timeout=args.job_timeout,
+            max_retries=args.max_retries,
+            experiment_goal=args.experiment_goal,
+            experiment_changes="",
+        )
+        ctx.job_tracker = JobTracker(profile=args.profile)
+        ctx.agent = AgentHelper(
+            workdir=workdir,
+            python_executable=python_executable,
+            experiment_changes=ctx.experiment_changes,
+        )
+        ctx.current_experiment_slug = args.experiment_slug
 
         token = os.environ.get("TELEGRAM_BOT_TOKEN")
         chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+        admin_user_ids = get_telegram_admin_user_ids()
+        if admin_user_ids:
+            logger.info("Telegram command whitelist: %s", sorted(admin_user_ids))
+
         try:
-            # Telegram configured: poll for /experiment_changes; rerun all DEFAULT_STAGES on command
             # Prime offset so we only process messages sent after pipeline started
             offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
             poll_timeout = 30
             while True:
                 offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
-                for text, message_id in messages:
+                for text, message_id, user_id in messages:
+                    if admin_user_ids and str(user_id) not in admin_user_ids:
+                        logger.debug("Ignoring message from non-admin user_id=%s", user_id)
+                        continue
+
+                    if parse_help_command(text):
+                        send_telegram_reply(
+                            token, chat_id, HELP_MESSAGE.strip(),
+                            reply_to_message_id=message_id,
+                        )
+                        continue
+
+                    question = parse_q_command(text)
+                    if question is not None:
+                        set_message_reaction(token, chat_id, message_id)
+                        logger.info("Received /q: %s", question[:200])
+                        try:
+                            response = await ctx.agent.answer_question(
+                                question,
+                                langfuse_context={"operation": "telegram_q"},
+                            )
+                            send_telegram_reply(
+                                token, chat_id, response or "(no response)",
+                                reply_to_message_id=message_id,
+                            )
+                        except Exception as exc:
+                            logger.exception("Agent /q failed: %s", exc)
+                            send_telegram_reply(
+                                token, chat_id, f"Error: {exc!s}",
+                                reply_to_message_id=message_id,
+                            )
+                        continue
+
                     desc = parse_experiment_changes_command(text)
                     if desc is None:
                         continue
@@ -351,7 +410,6 @@ async def async_main() -> None:
                         logger.error("Rerun finished with failures")
                     else:
                         logger.info("Rerun finished successfully")
-                # Continue polling
         finally:
             await ctx.agent.close_session()
 

@@ -129,6 +129,29 @@ artifacts/experiments/<experiment_name>/<model_name>/checkpoint-<step>/
 {extra_context}
 """
 
+# System prompt for the /q command: answering user questions about experiment report or codebase
+SYSTEM_PROMPT_QUESTION = """\
+You are a research engineer assistant. The user will ask questions about this ML experiments project: \
+experiment reports (in experiments/*.md), evaluation results, code in src/my/ and scripts/, and artifacts.
+
+## Project layout
+
+- **Current working directory**: `{workdir}`
+- **Source code**: `src/my/` (models, trainer, data, constants)
+- **Experiment plans**: `experiments/<slug>.md` — hypothesis, setup, jobs table, results, conclusions
+- **Training / evaluation**: `scripts/jobs/run_training.py`, `scripts/jobs/run_evaluation.py`
+- **Results aggregation**: `scripts/results.py`
+- **Artifacts**: `artifacts/experiments/<experiment_name>/<model>/checkpoint-<step>/evaluation/*.json`
+
+## Your task
+
+Answer the user's question concisely using the project files and experiment plans. \
+You may read files (Read, Grep, Glob) to gather information. Prefer short, direct answers; \
+if the user asks for detail, provide it. Do not run destructive or broad bash commands (e.g. no `find /`).
+
+{extra_context}
+"""
+
 
 # Pattern: find followed by whitespace and then "/" (root) as first path argument
 _FIND_FROM_ROOT_RE = re.compile(r"\bfind\s+/(\s+|$)", re.IGNORECASE)
@@ -445,6 +468,11 @@ class AgentHelper:
         parts.append(f"## Current experiment plans\n\n{plans}")
         return "\n".join(parts)
 
+    def _question_system_prompt(self) -> str:
+        """System prompt for answering user questions about experiment report or codebase (/q command)."""
+        extra = self._experiment_context()
+        return SYSTEM_PROMPT_QUESTION.format(workdir=self.workdir, extra_context=extra)
+
     # -- one-shot ----------------------------------------------------------
 
     async def run_oneshot(
@@ -452,15 +480,20 @@ class AgentHelper:
         prompt: str,
         extra_context: str = "",
         langfuse_context: Optional[Dict[str, Any]] = None,
+        system_prompt_override: Optional[str] = None,
     ) -> str:
         """Run a single agent task and return concatenated text response."""
-        full_context = self._experiment_context()
-        if extra_context:
-            full_context += f"\n\n{extra_context}"
+        if system_prompt_override is not None:
+            system_prompt = system_prompt_override
+        else:
+            full_context = self._experiment_context()
+            if extra_context:
+                full_context += f"\n\n{extra_context}"
+            system_prompt = self._system_prompt(full_context)
 
         options = _build_options(
             self.workdir, self.python_executable,
-            self._system_prompt(full_context),
+            system_prompt,
         )
         self._log.info("Invoking one-shot agent…")
         self._log.debug("Prompt:\n%s", prompt[:500])
@@ -573,6 +606,21 @@ class AgentHelper:
             len(response),
         )
         return response
+
+    async def answer_question(
+        self,
+        question: str,
+        langfuse_context: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Answer a user question about the experiment report or codebase (used by Telegram /q command).
+
+        Uses SYSTEM_PROMPT_QUESTION so the agent focuses on reading files and giving concise answers.
+        """
+        return await self.run_oneshot(
+            question,
+            system_prompt_override=self._question_system_prompt(),
+            langfuse_context=langfuse_context or {"operation": "telegram_q"},
+        )
 
     # -- multi-turn session ------------------------------------------------
 

@@ -10,16 +10,22 @@ import json
 import logging
 import os
 import re
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Dict, List, Optional, Set, Tuple
 
 import requests
 
 from .base import StageResult, StageStatus
+from .table_md_to_png import md_table_to_png
 
 logger = logging.getLogger("pipeline")
 
 # Command to request experiment changes and rerun pipeline
 CMD_EXPERIMENT_CHANGES = "/experiment_changes"
+# Ask the agent a question about experiment report or codebase
+CMD_Q = "/q"
+# Show help for bot commands
+CMD_HELP = "/help"
 
 # Reaction to set on the message when /experiment_changes is received (eyes emoji)
 REACTION_EYES = "👀"
@@ -191,15 +197,78 @@ def _split_text_for_telegram(text: str, limit: int = TELEGRAM_TEXT_LIMIT) -> Lis
     return chunks
 
 
-def send_stage_notification(stage_name: str, result: StageResult) -> None:
-    """Send stage result to Telegram using TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID."""
+def _split_body_into_segments(body: str) -> List[Tuple[str, str]]:
+    """Split body into alternating text and table segments.
+
+    Returns list of (segment_type, content) where segment_type is "text" or "table".
+    Tables are consecutive lines that start with |.
+    """
+    lines = body.split("\n")
+    segments: List[Tuple[str, str]] = []
+    i = 0
+    while i < len(lines):
+        if lines[i].strip().startswith("|"):
+            table_lines: List[str] = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                table_lines.append(lines[i])
+                i += 1
+            segments.append(("table", "\n".join(table_lines)))
+        else:
+            text_lines: List[str] = []
+            while i < len(lines) and not lines[i].strip().startswith("|"):
+                text_lines.append(lines[i])
+                i += 1
+            segments.append(("text", "\n".join(text_lines)))
+    return segments
+
+
+def _send_telegram_photo(
+    token: str,
+    chat_id: str,
+    png_path: Path,
+) -> Optional[requests.Response]:
+    """Send a PNG file as a photo to the chat. Returns response or None on failure."""
+    url = f"https://api.telegram.org/bot{token}/sendPhoto"
+    try:
+        with open(png_path, "rb") as f:
+            resp = requests.post(
+                url,
+                data={"chat_id": chat_id},
+                files={"photo": f},
+                timeout=30,
+            )
+        if resp.status_code != 200:
+            logger.warning(
+                "Telegram sendPhoto returned %s: %s",
+                resp.status_code,
+                resp.text[:200],
+            )
+        return resp
+    except (requests.RequestException, OSError) as exc:
+        logger.warning("Failed to send Telegram photo: %s", exc)
+        return None
+    finally:
+        if png_path.exists():
+            try:
+                png_path.unlink()
+            except OSError:
+                pass
+
+
+def send_stage_notification(
+    stage_name: str, result: StageResult
+) -> List[requests.Response]:
+    """Send stage result to Telegram using TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
+
+    Returns list of API responses (sendMessage/sendPhoto). Empty when skipped (no token/chat).
+    """
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
         logger.debug(
             "Skip Telegram notification: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set",
         )
-        return
+        return []
     # Escape metadata lines for MarkdownV2
     lines = [
         _escape_markdownv2_safe(f"Stage: {stage_name}"),
@@ -207,29 +276,83 @@ def send_stage_notification(stage_name: str, result: StageResult) -> None:
         _escape_markdownv2_safe(result.message or "(no message)"),
     ]
     body = (result.final_output or result.output or "").strip()
-    if result.status == StageStatus.SUCCESS and body:
-        lines.append(_escape_markdownv2_safe("Output:"))
-        # Format markdown for Telegram (tables in code blocks, headers with emoji)
-        formatted_body = _format_markdown_for_telegram(body)
-        lines.append(formatted_body)
-    text = "\n".join(lines)
-    # Reserve space for "[part/total]\n" when splitting (max ~12 chars for "[999/999]\n")
-    max_prefix_len = 12
-    parts = _split_text_for_telegram(text, limit=TELEGRAM_TEXT_LIMIT - max_prefix_len)
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    all_responses: List[requests.Response] = []
 
-    result = []
-    for i, part in enumerate(parts):
-        if len(parts) > 1:
-            # Escape prefix for MarkdownV2: [1/2] contains special chars
-            prefix = _escape_markdownv2_safe(f"[{i + 1}/{len(parts)}]") + "\n"
+    if result.status != StageStatus.SUCCESS or not body:
+        text = "\n".join(lines)
+        parts = _split_text_for_telegram(text, limit=TELEGRAM_TEXT_LIMIT - 12)
+        all_responses.extend(_send_telegram_text_parts(token, chat_id, parts, add_part_prefix=False))
+        return all_responses
+
+    segments = _split_body_into_segments(body)
+    max_prefix_len = 12
+    first_message = True
+
+    for seg_type, content in segments:
+        if seg_type == "text":
+            if not content.strip():
+                continue
+            formatted = _format_markdown_for_telegram(content)
+            if first_message:
+                text = "\n".join(lines) + "\n" + formatted
+                first_message = False
+            else:
+                text = formatted
+            parts = _split_text_for_telegram(text, limit=TELEGRAM_TEXT_LIMIT - max_prefix_len)
+            all_responses.extend(
+                _send_telegram_text_parts(token, chat_id, parts, add_part_prefix=len(parts) > 1)
+            )
         else:
-            prefix = ""
-        payload = {
+            # table
+            try:
+                png_path = md_table_to_png(content, output_path=None, width=1200)
+                photo_resp = _send_telegram_photo(token, chat_id, png_path)
+                if photo_resp is not None:
+                    all_responses.append(photo_resp)
+            except (RuntimeError, OSError) as exc:
+                logger.warning("Table-to-PNG failed, sending as code block: %s", exc)
+                formatted = _format_markdown_for_telegram(content)
+                if first_message:
+                    text = "\n".join(lines) + "\n" + formatted
+                    first_message = False
+                else:
+                    text = formatted
+                parts = _split_text_for_telegram(text, limit=TELEGRAM_TEXT_LIMIT - max_prefix_len)
+                all_responses.extend(
+                    _send_telegram_text_parts(token, chat_id, parts, add_part_prefix=len(parts) > 1)
+                )
+
+    if first_message:
+        # body had only tables (or empty text segments); send header anyway
+        text = "\n".join(lines)
+        all_responses.extend(
+            _send_telegram_text_parts(token, chat_id, [text], add_part_prefix=False)
+        )
+
+    return all_responses
+
+
+def _send_telegram_text_parts(
+    token: str,
+    chat_id: str,
+    parts: List[str],
+    add_part_prefix: bool,
+    reply_to_message_id: Optional[int] = None,
+) -> List[requests.Response]:
+    """Send text parts as Telegram messages. Optionally add [1/N] prefix and reply_to_message_id."""
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    result: List[requests.Response] = []
+    for i, part in enumerate(parts):
+        if add_part_prefix and len(parts) > 1:
+            prefix = _escape_markdownv2_safe(f"[{i + 1}/{len(parts)}]") + "\n"
+            part = prefix + part
+        payload: Dict[str, object] = {
             "chat_id": chat_id,
-            "text": prefix + part,
+            "text": part,
             "parse_mode": "MarkdownV2",
         }
+        if reply_to_message_id is not None and i == 0:
+            payload["reply_to_message_id"] = reply_to_message_id
         try:
             resp = requests.post(url, json=payload, timeout=10)
             result.append(resp)
@@ -241,7 +364,42 @@ def send_stage_notification(stage_name: str, result: StageResult) -> None:
                 )
         except requests.RequestException as exc:
             logger.warning("Failed to send Telegram notification: %s", exc)
+    return result
 
+
+def send_telegram_reply(
+    token: str,
+    chat_id: str,
+    text: str,
+    reply_to_message_id: Optional[int] = None,
+) -> List[requests.Response]:
+    """Send a plain-text reply to the chat, optionally replying to a message.
+
+    Splits long text into chunks. No markdown parsing (avoids escaping issues).
+    """
+    parts = _split_text_for_telegram(text, limit=TELEGRAM_TEXT_LIMIT)
+    if not parts:
+        return []
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    result: List[requests.Response] = []
+    for i, part in enumerate(parts):
+        payload: Dict[str, object] = {
+            "chat_id": chat_id,
+            "text": part,
+        }
+        if reply_to_message_id is not None and i == 0:
+            payload["reply_to_message_id"] = reply_to_message_id
+        try:
+            resp = requests.post(url, json=payload, timeout=10)
+            result.append(resp)
+            if resp.status_code != 200:
+                logger.warning(
+                    "Telegram API returned %s: %s",
+                    resp.status_code,
+                    resp.text[:200],
+                )
+        except requests.RequestException as exc:
+            logger.warning("Failed to send Telegram reply: %s", exc)
     return result
 
 
@@ -250,14 +408,18 @@ def get_updates(
     chat_id: str,
     offset: int,
     timeout_sec: int = 30,
-) -> Tuple[int, List[Tuple[str, int]]]:
-    """Long-poll getUpdates for the given chat_id. Returns (next_offset, list of (text, message_id))."""
+) -> Tuple[int, List[Tuple[str, int, Optional[int]]]]:
+    """Long-poll getUpdates for the given chat_id.
+
+    Returns (next_offset, list of (text, message_id, user_id)).
+    user_id is from message.from.id, or None if missing.
+    """
     url = (
         f"https://api.telegram.org/bot{token}/getUpdates"
         f"?offset={offset}&timeout={timeout_sec}"
     )
     next_offset = offset
-    messages: List[Tuple[str, int]] = []
+    messages: List[Tuple[str, int, Optional[int]]] = []
     try:
         resp = requests.get(url, timeout=timeout_sec + 10)
         if resp.status_code != 200:
@@ -276,7 +438,8 @@ def get_updates(
         text = (msg.get("text") or "").strip()
         if text:
             message_id = msg.get("message_id", 0)
-            messages.append((text, message_id))
+            user_id = (msg.get("from") or {}).get("id")
+            messages.append((text, message_id, user_id))
     return (next_offset, messages)
 
 
@@ -311,3 +474,33 @@ def parse_experiment_changes_command(text: str) -> Optional[str]:
         return None
     rest = text.strip()[len(CMD_EXPERIMENT_CHANGES) :].strip()
     return rest
+
+
+def parse_help_command(text: str) -> bool:
+    """True if text is /help or /help ..."""
+    t = text.strip()
+    return t == CMD_HELP or t.startswith(CMD_HELP + " ")
+
+
+def parse_q_command(text: str) -> Optional[str]:
+    """If text is /q <question>, return the question; else None."""
+    t = text.strip()
+    if not t.startswith(CMD_Q):
+        return None
+    rest = t[len(CMD_Q) :].strip()
+    return rest
+
+
+def get_telegram_admin_user_ids() -> Set[str]:
+    """Return set of Telegram user IDs allowed to run commands (from TELEGRAM_ADMIN_USER_ID)."""
+    raw = os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()
+    if not raw:
+        return set()
+    return {x.strip() for x in raw.split(",") if x.strip()}
+
+
+HELP_MESSAGE = """\
+/help — show this message
+/experiment_changes <description> — request changes and rerun the pipeline (planning → … → analysis)
+/q <question> — ask the agent any question about the experiment report or codebase
+"""
