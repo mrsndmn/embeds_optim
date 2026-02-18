@@ -100,8 +100,8 @@ def _escape_markdownv2_safe(text: str) -> str:
     # Restore placeholders; escape only chars that break parsing inside entities (e.g. ( ) in "**text (x)**")
     # Do not escape * ` _ so that **bold** and `code` still render
     _escape_inside_entity = set("()\\.[]~>#+-=|{}!")
-
-    for placeholder_char, original in placeholders.items():
+    # Restore in reverse insertion order so nested entities (e.g. **Ablate `x`**) get inner placeholder replaced last
+    for placeholder_char, original in reversed(list(placeholders.items())):
         escaped_original = "".join(
             "\\" + c if c in _escape_inside_entity else c for c in original
         )

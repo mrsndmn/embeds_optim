@@ -100,6 +100,16 @@ def test_escape_markdownv2_safe_no_placeholders_in_output():
     assert "*" in out0 and "`" in out0
 
 
+def test_escape_markdownv2_safe_nested_bold_and_code():
+    """Nested **Ablate `embedding_low_dim`** must not leave Unicode placeholder char in output."""
+    text = "5. **Ablate `embedding_low_dim`** (64 / 128 / 256) once stability is confirmed."
+    out = telegram_notify._escape_markdownv2_safe(text)
+    # No placeholder character (U+E000 range) in output
+    assert not any(ord(c) >= 0xE000 and ord(c) <= 0xE0FF for c in out), "Placeholder char leaked"
+    assert "embedding_low_dim" in out
+    assert "`" in out and "*" in out
+
+
 def test_format_markdown_for_telegram_wraps_tables_in_code_block():
     """Tables (lines starting with |) are wrapped in ``` code block."""
     text = """
