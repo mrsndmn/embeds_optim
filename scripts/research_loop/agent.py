@@ -125,6 +125,7 @@ artifacts/experiments/<experiment_name>/<model_name>/checkpoint-<step>/
 - Recommended per_device_train_batch_size: 1B -> 4, 3B -> 2. Recommended total_batch_size: 128.
 - After code changes, always commit with a descriptive message.
 - Never run `find /` or `find / ..` from root in bash; run find in the current working directory (e.g. `find .`) instead.
+- For table output prefer benchmarks to be by columns, experiments to be by rows.
 
 {extra_context}
 """
@@ -147,7 +148,8 @@ experiment reports (in experiments/*.md), evaluation results, code in src/my/ an
 
 Answer the user's question concisely using the project files and experiment plans. \
 You may read files (Read, Grep, Glob) to gather information. Prefer short, direct answers; \
-if the user asks for detail, provide it. Do not run destructive or broad bash commands (e.g. no `find /`).
+if the user asks for detail, provide it. Do not run destructive or broad bash commands (e.g. no `find /`). \
+For table output prefer benchmarks to be by columns, experiments to be by rows.
 
 {extra_context}
 """
