@@ -15,7 +15,6 @@ def linear_projection_embeddings_poc_experiments() -> list[dict]:
     experiment_group = "linear-projection-embeddings-poc"
     experiment_slug = "linear_projection_poc"
     num_gpus = 1
-    total_batch_size = 16
     per_device_train_batch_size = 2
     gradient_accumulation_steps = 8  # total_batch_size=16 = per_device(2) * num_gpus(1) * grad_accum(8)
     limit_dataset_items = 2048
@@ -55,6 +54,7 @@ def linear_projection_embeddings_poc_experiments() -> list[dict]:
             "cmd_hash": cmd_hash,
             "instance_type": instance_type,
             "experiment_slug": experiment_slug,
+            "num_gpus": num_gpus,
         })
     return configs
 
