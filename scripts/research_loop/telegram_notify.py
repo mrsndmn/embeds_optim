@@ -71,11 +71,14 @@ def send_stage_notification(stage_name: str, result: StageResult) -> None:
     max_prefix_len = 12
     parts = _split_text_for_telegram(text, limit=TELEGRAM_TEXT_LIMIT - max_prefix_len)
     url = f"https://api.telegram.org/bot{token}/sendMessage"
+
+    result = []
     for i, part in enumerate(parts):
         prefix = f"[{i + 1}/{len(parts)}]\n" if len(parts) > 1 else ""
         payload = {"chat_id": chat_id, "text": prefix + part}
         try:
             resp = requests.post(url, json=payload, timeout=10)
+            result.append(resp)
             if resp.status_code != 200:
                 logger.warning(
                     "Telegram API returned %s: %s",
@@ -84,6 +87,8 @@ def send_stage_notification(stage_name: str, result: StageResult) -> None:
                 )
         except requests.RequestException as exc:
             logger.warning("Failed to send Telegram notification: %s", exc)
+
+    return result
 
 
 def get_updates(
