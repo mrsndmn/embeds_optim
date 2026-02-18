@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import List, Optional, Tuple
+import re
+from typing import Dict, List, Optional, Tuple
 
 import requests
 
@@ -25,6 +26,148 @@ REACTION_EYES = "👀"
 
 # Telegram message length limit
 TELEGRAM_TEXT_LIMIT = 4096
+
+
+# Characters that must be escaped in Telegram MarkdownV2 (except inside code/pre blocks)
+_MARKDOWNV2_ESCAPE_CHARS = set("_*[]()~`>#+-=|{}.!")
+
+# Unicode private-use characters (U+E000–E0FF) for placeholders; not escaped by MarkdownV2
+_PLACEHOLDER_BASE = 0xE000
+
+
+def _escape_markdownv2_safe(text: str) -> str:
+    """Escape special characters for Telegram MarkdownV2, preserving markdown entities.
+
+    Preserves: **bold**, __underline__, `code`, [links](url), etc.
+    Escapes other special chars: _*[]()~`>#+-=|{}.!
+    Uses Unicode private-use chars as placeholders so they are not escaped.
+    """
+    # Map placeholder char (single char) -> original markdown entity
+    placeholders: Dict[str, str] = {}
+    placeholder_idx = 0
+
+    def make_placeholder() -> str:
+        nonlocal placeholder_idx
+        ph = chr(_PLACEHOLDER_BASE + placeholder_idx)
+        placeholder_idx += 1
+        return ph
+
+    protected_text = text
+
+    # Protect inline code: `code` (do this first as it's most restrictive)
+    def protect_code(m: re.Match[str]) -> str:
+        ph = make_placeholder()
+        placeholders[ph] = m.group(0)
+        return ph
+
+    protected_text = re.sub(r"`[^`]+`", protect_code, protected_text)
+
+    # Protect bold: **text**
+    def protect_bold(m: re.Match[str]) -> str:
+        ph = make_placeholder()
+        placeholders[ph] = m.group(0)
+        return ph
+
+    protected_text = re.sub(r"\*\*[^*]+\*\*", protect_bold, protected_text)
+
+    # Protect underline: __text__
+    def protect_underline(m: re.Match[str]) -> str:
+        ph = make_placeholder()
+        placeholders[ph] = m.group(0)
+        return ph
+
+    protected_text = re.sub(r"__[^_]+__", protect_underline, protected_text)
+
+    # Protect links: [text](url)
+    def protect_link(m: re.Match[str]) -> str:
+        ph = make_placeholder()
+        placeholders[ph] = m.group(0)
+        return ph
+
+    protected_text = re.sub(r"\[[^\]]+\]\([^)]+\)", protect_link, protected_text)
+
+    # Now escape special chars in the protected text (placeholder chars are not in escape set)
+    result = []
+    for char in protected_text:
+        if char == "\\":
+            result.append("\\\\")
+        elif char in _MARKDOWNV2_ESCAPE_CHARS:
+            result.append("\\" + char)
+        else:
+            result.append(char)
+    escaped = "".join(result)
+
+    # Restore placeholders; escape only chars that break parsing inside entities (e.g. ( ) in "**text (x)**")
+    # Do not escape * ` _ so that **bold** and `code` still render
+    _escape_inside_entity = set("()\\.[]~>#+-=|{}!")
+
+    for placeholder_char, original in placeholders.items():
+        escaped_original = "".join(
+            "\\" + c if c in _escape_inside_entity else c for c in original
+        )
+        escaped = escaped.replace(placeholder_char, escaped_original)
+
+    return escaped
+
+
+def _format_markdown_for_telegram(text: str) -> str:
+    """Convert markdown to Telegram MarkdownV2 format.
+
+    Rules:
+    1. Tables (lines starting with |) are wrapped in code blocks
+    2. Headers (# Header) are converted to ➡️ *Header* (bold with emoji prefix)
+    3. Special characters are escaped for MarkdownV2 (preserving markdown entities)
+    """
+    lines = text.split("\n")
+    result: List[str] = []
+    in_table = False
+    table_lines: List[str] = []
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+
+        # Detect table: line starts with |
+        if line.strip().startswith("|"):
+            if not in_table:
+                # Start of table
+                in_table = True
+                table_lines = []
+            table_lines.append(line)
+            i += 1
+            continue
+
+        # End of table: current line is not a table line
+        if in_table:
+            # Close the table code block
+            result.append("```")
+            result.extend(table_lines)
+            result.append("```")
+            in_table = False
+            table_lines = []
+
+        # Process headers: lines starting with # (any number of #)
+        header_match = re.match(r"^(#+)\s+(.+)$", line)
+        if header_match:
+            header_text = header_match.group(2).strip()
+            # Format as ➡️ *Header* where Header is escaped (preserving its markdown)
+            escaped_header = _escape_markdownv2_safe(header_text)
+            result.append(f"➡️ *{escaped_header}*")
+            i += 1
+            continue
+
+        # Regular line: escape special chars while preserving markdown formatting
+        escaped_line = _escape_markdownv2_safe(line)
+        result.append(escaped_line)
+        i += 1
+
+    # Close any open table at the end
+    if in_table:
+        result.append("```")
+        result.extend(table_lines)
+        result.append("```")
+
+    return "\n".join(result)
 
 
 def _split_text_for_telegram(text: str, limit: int = TELEGRAM_TEXT_LIMIT) -> List[str]:
@@ -57,15 +200,18 @@ def send_stage_notification(stage_name: str, result: StageResult) -> None:
             "Skip Telegram notification: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set",
         )
         return
+    # Escape metadata lines for MarkdownV2
     lines = [
-        f"Stage: {stage_name}",
-        f"Status: {result.status.value}",
-        result.message or "(no message)",
+        _escape_markdownv2_safe(f"Stage: {stage_name}"),
+        _escape_markdownv2_safe(f"Status: {result.status.value}"),
+        _escape_markdownv2_safe(result.message or "(no message)"),
     ]
     body = (result.final_output or result.output or "").strip()
     if result.status == StageStatus.SUCCESS and body:
-        lines.append("Output:")
-        lines.append(body)
+        lines.append(_escape_markdownv2_safe("Output:"))
+        # Format markdown for Telegram (tables in code blocks, headers with emoji)
+        formatted_body = _format_markdown_for_telegram(body)
+        lines.append(formatted_body)
     text = "\n".join(lines)
     # Reserve space for "[part/total]\n" when splitting (max ~12 chars for "[999/999]\n")
     max_prefix_len = 12
@@ -74,8 +220,16 @@ def send_stage_notification(stage_name: str, result: StageResult) -> None:
 
     result = []
     for i, part in enumerate(parts):
-        prefix = f"[{i + 1}/{len(parts)}]\n" if len(parts) > 1 else ""
-        payload = {"chat_id": chat_id, "text": prefix + part}
+        if len(parts) > 1:
+            # Escape prefix for MarkdownV2: [1/2] contains special chars
+            prefix = _escape_markdownv2_safe(f"[{i + 1}/{len(parts)}]") + "\n"
+        else:
+            prefix = ""
+        payload = {
+            "chat_id": chat_id,
+            "text": prefix + part,
+            "parse_mode": "MarkdownV2",
+        }
         try:
             resp = requests.post(url, json=payload, timeout=10)
             result.append(resp)

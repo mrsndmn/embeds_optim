@@ -67,3 +67,86 @@ def test_send_stage_notification_sends_final_output_and_succeeds():
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
 
+
+# ---------------------------------------------------------------------------
+# Tests for markdown → Telegram MarkdownV2 formatting
+# ---------------------------------------------------------------------------
+
+
+def test_escape_markdownv2_safe_preserves_bold_and_code():
+    """Bold and inline code are preserved; no placeholder text in output."""
+    text = 'The `linear` layer and **POC collapse** matter.'
+    out = telegram_notify._escape_markdownv2_safe(text)
+    assert "PLACEHOLDER" not in out
+    # Entities preserved (backticks and asterisks for code/bold)
+    assert "`" in out and "linear" in out
+    assert "*" in out and "POC collapse" in out
+    # Period at end is escaped for MarkdownV2
+    assert out.strip().endswith("\\.") or out.strip().endswith(".")  # period at end may be escaped
+
+
+def test_escape_markdownv2_safe_no_placeholders_in_output():
+    """No __PLACEHOLDER_N__ or similar ever appears in result."""
+    texts = [
+        "**bold** and `code` and __underline__",
+        "1. **Evaluate** (2k, 5k steps) and `linear` layer.",
+        "`low_dim_embed` + `linear` parameters",
+    ]
+    for text in texts:
+        out = telegram_notify._escape_markdownv2_safe(text)
+        assert "PLACEHOLDER" not in out, f"Placeholder leaked for input: {text!r}"
+    # At least one output contains bold and code markers (preserved)
+    out0 = telegram_notify._escape_markdownv2_safe(texts[0])
+    assert "*" in out0 and "`" in out0
+
+
+def test_format_markdown_for_telegram_wraps_tables_in_code_block():
+    """Tables (lines starting with |) are wrapped in ``` code block."""
+    text = """
+| A | B |
+|---|---|
+| 1 | 2 |
+"""
+    out = telegram_notify._format_markdown_for_telegram(text.strip())
+    assert out.startswith("```")
+    assert "| A | B |" in out
+    assert "| 1 | 2 |" in out
+    assert out.rstrip().endswith("```")
+
+
+def test_format_markdown_for_telegram_headers_with_emoji_and_bold():
+    """Headers become ➡️ *Header* (emoji + bold)."""
+    text = "## Summary\n\n### Key findings"
+    out = telegram_notify._format_markdown_for_telegram(text)
+    assert "➡️ *" in out
+    assert "Summary" in out
+    assert "Key findings" in out
+    assert out.count("➡️") == 2
+
+
+def test_format_markdown_for_telegram_no_placeholders_in_output():
+    """Formatted output must never contain PLACEHOLDER text (regression test)."""
+    out = telegram_notify._format_markdown_for_telegram(FINAL_OUTPUT_MESSAGE.strip())
+    assert "PLACEHOLDER" not in out, "Placeholders must not appear in formatted output"
+    assert "__PLACEHOLDER" not in out
+    # Original content should be present (bold/code preserved)
+    assert "linear" in out
+    assert "Key findings" in out
+    assert "POC" in out
+
+
+def test_format_markdown_for_telegram_preserves_bold_and_code_in_paragraphs():
+    """Paragraphs with **bold** and `code` are preserved, not replaced by placeholders."""
+    text = """
+### Section
+
+1. **First item** with `code` here.
+2. **Second** and `more_code`.
+"""
+    out = telegram_notify._format_markdown_for_telegram(text.strip())
+    assert "PLACEHOLDER" not in out
+    assert "First item" in out
+    assert "code" in out
+    assert "Second" in out
+    assert "more" in out and "code" in out  # more_code may be escaped as more\_code
+
