@@ -9,9 +9,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-import urllib.error
-import urllib.request
 from typing import List, Optional, Tuple
+
+import requests
 
 from .base import StageResult, StageStatus
 
@@ -19,6 +19,9 @@ logger = logging.getLogger("pipeline")
 
 # Command to request experiment changes and rerun pipeline
 CMD_EXPERIMENT_CHANGES = "/experiment_changes"
+
+# Reaction to set on the message when /experiment_changes is received (eyes emoji)
+REACTION_EYES = "👀"
 
 # Telegram message length limit
 TELEGRAM_TEXT_LIMIT = 4096
@@ -69,23 +72,16 @@ def send_stage_notification(stage_name: str, result: StageResult) -> None:
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     for i, part in enumerate(parts):
         prefix = f"[{i + 1}/{len(parts)}]\n" if len(parts) > 1 else ""
-        payload = prefix + part
-        data = json.dumps({"chat_id": chat_id, "text": payload}).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        payload = {"chat_id": chat_id, "text": prefix + part}
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                if resp.status != 200:
-                    logger.warning(
-                        "Telegram API returned %s: %s",
-                        resp.status,
-                        resp.read().decode()[:200],
-                    )
-        except urllib.error.URLError as exc:
+            resp = requests.post(url, json=payload, timeout=10)
+            if resp.status_code != 200:
+                logger.warning(
+                    "Telegram API returned %s: %s",
+                    resp.status_code,
+                    resp.text[:200],
+                )
+        except requests.RequestException as exc:
             logger.warning("Failed to send Telegram notification: %s", exc)
 
 
@@ -94,21 +90,20 @@ def get_updates(
     chat_id: str,
     offset: int,
     timeout_sec: int = 30,
-) -> Tuple[int, List[str]]:
-    """Long-poll getUpdates for the given chat_id. Returns (next_offset, list of message texts)."""
+) -> Tuple[int, List[Tuple[str, int]]]:
+    """Long-poll getUpdates for the given chat_id. Returns (next_offset, list of (text, message_id))."""
     url = (
         f"https://api.telegram.org/bot{token}/getUpdates"
         f"?offset={offset}&timeout={timeout_sec}"
     )
-    req = urllib.request.Request(url, method="GET")
     next_offset = offset
-    texts: List[str] = []
+    messages: List[Tuple[str, int]] = []
     try:
-        with urllib.request.urlopen(req, timeout=timeout_sec + 10) as resp:
-            if resp.status != 200:
-                return (next_offset, [])
-            data = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, json.JSONDecodeError) as exc:
+        resp = requests.get(url, timeout=timeout_sec + 10)
+        if resp.status_code != 200:
+            return (next_offset, [])
+        data = resp.json()
+    except (requests.RequestException, json.JSONDecodeError) as exc:
         logger.warning("getUpdates failed: %s", exc)
         return (next_offset, [])
     for upd in data.get("result", []):
@@ -120,8 +115,34 @@ def get_updates(
             continue
         text = (msg.get("text") or "").strip()
         if text:
-            texts.append(text)
-    return (next_offset, texts)
+            message_id = msg.get("message_id", 0)
+            messages.append((text, message_id))
+    return (next_offset, messages)
+
+
+def set_message_reaction(
+    token: str,
+    chat_id: str,
+    message_id: int,
+    emoji: str = REACTION_EYES,
+) -> None:
+    """Set a reaction (e.g. eyes emoji) on a message. Silently no-ops on failure."""
+    url = f"https://api.telegram.org/bot{token}/setMessageReaction"
+    payload = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "reaction": [{"type": "emoji", "emoji": emoji}],
+    }
+    try:
+        resp = requests.post(url, json=payload, timeout=10)
+        if resp.status_code != 200:
+            logger.warning(
+                "setMessageReaction returned %s: %s",
+                resp.status_code,
+                resp.text[:200],
+            )
+    except requests.RequestException as exc:
+        logger.warning("setMessageReaction failed: %s", exc)
 
 
 def parse_experiment_changes_command(text: str) -> Optional[str]:

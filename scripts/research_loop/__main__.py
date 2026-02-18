@@ -28,6 +28,7 @@ from .pipeline import ResearchPipeline
 from .telegram_notify import (
     get_updates,
     parse_experiment_changes_command,
+    set_message_reaction,
 )
 from .stages import (
     AnalysisStage,
@@ -321,11 +322,12 @@ async def async_main() -> None:
         offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
         poll_timeout = 30
         while True:
-            offset, texts = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
-            for text in texts:
+            offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
+            for text, message_id in messages:
                 desc = parse_experiment_changes_command(text)
                 if desc is None:
                     continue
+                set_message_reaction(token, chat_id, message_id)
                 logger.info("Received /experiment_changes: %s", desc[:200])
                 ctx.experiment_changes = desc
                 ctx.agent.experiment_changes = desc
