@@ -107,6 +107,54 @@ def linear_projection_embeddings_scaled_experiments() -> list[dict]:
     return configs
 
 
+def linear_projection_embeddings_scaled_3b_experiments() -> list[dict]:
+    """Scaled: linear-projection embeddings vs baseline for Llama 3B, 4 GPU, ~100k token batch, 10k steps, no dataset limit."""
+    experiment_group = "linear-projection-embeddings-scaled-3b"
+    num_gpus = 4
+    instance_type = "a100.4gpu"
+    per_device_train_batch_size = 2  # recommended for 3B
+    gradient_accumulation_steps = 6  # total_batch_size=48 = per_device(2) * num_gpus(4) * grad_accum(6)
+    max_sequence_length = 2048
+    max_steps = 10000
+    limit_dataset_items = 0  # no limit
+    # Llama 3B from baselines
+    model_checkpoint = BASELINE_MODELS[1]
+    model_slug = model_checkpoint.split("/")[-1]
+
+    configs = []
+    for optimized_params, description_short, description in [
+        ("embeddings_linear_projection", "ft_linear_projection_emb", "linear-projection embeddings 3b scaled"),
+        ("embeddings", "ft_emb", "baseline embeddings 3b scaled (no projection)"),
+    ]:
+        args_parts = [
+            f"--model_checkpoint {model_checkpoint}",
+            f"--limit_dataset_items {limit_dataset_items}",
+            f"--gradient_accumulation_steps {gradient_accumulation_steps}",
+            f"--per_device_train_batch_size {per_device_train_batch_size}",
+            f"--max_sequence_length {max_sequence_length}",
+            f"--max_steps {max_steps}",
+            f"--optimized_params {optimized_params}",
+        ]
+        if optimized_params == "embeddings_linear_projection":
+            args_parts.append("--embedding_low_dim 128")
+        args_for_hash = " ".join(args_parts).strip()
+        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+        output_dir = os.path.join(
+            f"artifacts/experiments_in_progress/{experiment_group}",
+            f"{model_slug}_{description_short}_{cmd_hash}",
+        )
+        configs.append({
+            "args": args_for_hash,
+            "output_dir": output_dir,
+            "description": f"{description} ({model_slug})",
+            "cmd_hash": cmd_hash,
+            "instance_type": instance_type,
+            "experiment_slug": "linear_projection_scaled_3b",
+            "num_gpus": num_gpus,
+        })
+    return configs
+
+
 def build_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch training jobs over a configurable grid.")
 
@@ -208,6 +256,7 @@ if __name__ == "__main__":
     experiment_configs = [
         *linear_projection_embeddings_poc_experiments(),
         *linear_projection_embeddings_scaled_experiments(),
+        *linear_projection_embeddings_scaled_3b_experiments(),
     ]
 
 

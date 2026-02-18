@@ -79,6 +79,27 @@ Implement scaled jobs in `scripts/jobs/run_training.py`: define a new experiment
 - `per_device_train_batch_size`: 2 → 4
 - `gradient_accumulation_steps`: 8 → 3
 
+### Scaled jobs — Llama 3B (new — 4 GPU, ~100k token batch, 10k steps, no dataset limit)
+
+Token budget calculation for 3B: `total_batch_size` (sequences) × `max_sequence_length` ≈ 100 000 tokens.
+With `num_gpus=4`, `per_device_train_batch_size=2` (recommended for 3B), `gradient_accumulation_steps=6`:
+`2 × 4 × 6 = 48 sequences × 2048 tokens = 98 304 tokens ≈ 100k` ✓
+
+| # | Description | num_gpus | instance_type | total_batch_size (seqs) | token_batch_size | grad_accum | per_device_bs | limit_dataset_items | max_sequence_length | max_steps | optimized_params |
+|---|-------------|----------|---------------|-------------------------|------------------|------------|---------------|---------------------|---------------------|-----------|------------------|
+| 5 | Llama 3B, linear-projection embeddings, scaled | 4 | a100.4gpu | 48 | ~98 304 | 6 | 2 | 0 (no limit) | 2048 | 10 000 | embeddings_linear_projection |
+| 6 | Llama 3B, baseline embeddings, scaled | 4 | a100.4gpu | 48 | ~98 304 | 6 | 2 | 0 (no limit) | 2048 | 10 000 | embeddings |
+
+Model: Llama 3B from `BASELINE_MODELS` (`unsloth/Llama-3.2-3B`).
+
+Implemented in `scripts/jobs/run_training.py` as `linear_projection_embeddings_scaled_3b_experiments()`; output_dir under `artifacts/experiments_in_progress/linear-projection-embeddings-scaled-3b/<model_slug>_<description_short>_<cmd_hash>`.
+
+**Key differences from 1B scaled jobs (Jobs 3–4):**
+- `model_checkpoint`: `unsloth/Llama-3.2-1B` → `unsloth/Llama-3.2-3B`
+- `per_device_train_batch_size`: 4 → 2 (recommended for 3B to fit in GPU memory)
+- `gradient_accumulation_steps`: 3 → 6 (maintains same total_batch_size=48 sequences ≈ 98k tokens)
+- `experiment_group`: `linear-projection-embeddings-scaled` → `linear-projection-embeddings-scaled-3b`
+
 ---
 
 ## Results
@@ -102,6 +123,14 @@ Implement scaled jobs in `scripts/jobs/run_training.py`: define a new experiment
 | linear-projection-embeddings-scaled  | Llama-3.2-1B_ft_linear_projection_emb_b72c6372     | 44.87 | 22.55     | 26.41 | 7.13     |
 | original_models                      | Llama-3.2-1B                                       | 48.78 | 30.13     | 40.80 | 9.49     |
 | original_models                      | Llama-3.2-3B                                       | 58.77 | 44.40     | 56.96 | 11.80    |
+
+### Scaled results — Llama 3B (Jobs 5–6)
+
+| experiment                              | model                                                 | arc | hellaswag | mmlu | mmlu_pro |
+|-----------------------------------------|-------------------------------------------------------|-----|-----------|------|----------|
+| linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_emb_<hash>                           | —   | —         | —    | —        |
+| linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_linear_projection_emb_<hash>         | —   | —         | —    | —        |
+| original_models                         | Llama-3.2-3B                                          | 58.77 | 44.40   | 56.96 | 11.80  |
 
 <!-- END GENERATED TABLES -->
 
@@ -221,3 +250,4 @@ The scaled linear-projection run (Job 3) confirmed the architecture's fundamenta
 - 2025-02-17 Results updated (v2): Full evaluation now available for both jobs. Job 2 (plain embeddings fine-tune) is neutral-to-positive (+0.39 ARC, +0.10 HellaSwag, +0.23 MMLU-Pro). Job 1 (linear-projection) suffered catastrophic collapse: HellaSwag=0.07, MMLU=0.00, MMLU-Pro=0.07 — near-random scores indicating degenerate model outputs. Root cause: large early updates from freshly-initialised `linear` layer. Top priority fix: zero-init `linear.weight` + lower LR for projection path.
 - 2025-02-17 Scaled experiment added (Jobs 3–4): 4 GPU (`a100.4gpu`), 10k max steps, ~98k token batch (48 seqs × 2048 tokens), no dataset limit. New experiment group `linear-projection-embeddings-scaled` in `run_training.py`. POC artifacts preserved.
 - 2025-02-18 Results updated (v3): Scaled evaluation complete. Linear-projection scaled (Job 3) partially recovers from POC collapse (ARC 23.56→44.87, HellaSwag 0.07→22.55, MMLU 0.00→26.41, MMLU-Pro 0.07→7.13) but remains 3–11 pts below the scaled baseline on all benchmarks. Scaled baseline embeddings (Job 4) beats original 1B on ARC (+1.67) and MMLU-Pro (+0.60) but regresses on MMLU (−3.34 ⚠️). Architecture verdict: linear-projection needs zero-init + lower LR before further scaling. Next: POC re-run with those two fixes, then re-evaluate before scaling.
+- 2025-02-18 3B scaled jobs added (Jobs 5–6): replicate 1B scaled setup (Jobs 3–4) on Llama 3B (`unsloth/Llama-3.2-3B`). Same total_batch_size=48 seqs (~98k tokens), 10k steps, no dataset limit, 4 GPUs. Adjusted `per_device_train_batch_size=2` and `gradient_accumulation_steps=6` for 3B memory requirements. New function `linear_projection_embeddings_scaled_3b_experiments()` added to `run_training.py`. Goal: determine whether the 1B scaling behaviour (partial collapse recovery but persistent gap) generalises to a larger model, and whether the 3B model is more or less susceptible to linear-projection instability.
