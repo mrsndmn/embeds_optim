@@ -128,6 +128,47 @@ Implemented in `scripts/jobs/run_training.py` as `linear_projection_embeddings_s
 - **`src/my/trainer/arguments.py`**: Added `embedding_linear_proj_init: str` field (values: `"default"`, `"normal_1e-5"`, `"zeros"`).
 - **`src/my/trainer/build_model_tokenizer.py`**: In the `embeddings_linear_projection` branch, after constructing the composite, apply the chosen init to `composite.linear.weight` (and bias) before freezing.
 
+### Scaled weight init ablation jobs — Llama 1B & 3B (new — 4 GPU, total_batch_size=128, 10k steps, 1000 warmup steps)
+
+**Motivation:** The POC init-ablation (Jobs 7–10) validated near-zero init at 1k steps / 1 GPU. This scaled ablation runs the same 4 init variants on both Llama 1B and Llama 3B with a full 10k-step training budget, 4 GPUs, and 1000 warmup steps to determine whether the init advantage holds at scale and whether the 3B model benefits as much as the 1B.
+
+**Training config:**
+- `num_gpus`: 4, `instance_type`: `a100.4gpu`
+- `max_steps`: 10 000, `warmup_steps`: 1 000
+- `max_sequence_length`: 512
+- `limit_dataset_items`: 0 (no limit)
+- `embedding_low_dim`: 128
+- `optimized_params`: `embeddings_linear_projection`
+- Llama 1B: `per_device_train_batch_size=4`, `gradient_accumulation_steps=8` → `total_batch_size = 4×4×8 = 128`
+- Llama 3B: `per_device_train_batch_size=2`, `gradient_accumulation_steps=16` → `total_batch_size = 2×4×16 = 128`
+
+#### Llama 1B (Jobs 11–14)
+
+| # | Description | init strategy | weight_decay | num_gpus | instance_type | total_batch_size | grad_accum | per_device_bs | max_sequence_length | max_steps | warmup_steps | model_slug |
+|---|-------------|---------------|--------------|----------|---------------|------------------|------------|---------------|---------------------|-----------|--------------|------------|
+| 11 | Llama 1B, lin-proj init=normal(0, 1e-5), scaled | normal_1e-5 | 0.01 | 4 | a100.4gpu | 128 | 8 | 4 | 512 | 10 000 | 1 000 | Llama-3.2-1B_ft_lp_normal1e5_dda725d4 |
+| 12 | Llama 1B, lin-proj init=zeros, scaled | zeros | 0.01 | 4 | a100.4gpu | 128 | 8 | 4 | 512 | 10 000 | 1 000 | Llama-3.2-1B_ft_lp_zeros_8ab4dd26 |
+| 13 | Llama 1B, lin-proj init=normal(0, 1e-5) + wd=0.1, scaled | normal_1e-5 | 0.1 | 4 | a100.4gpu | 128 | 8 | 4 | 512 | 10 000 | 1 000 | Llama-3.2-1B_ft_lp_normal1e5_wd01_1ca51b12 |
+| 14 | Llama 1B, lin-proj init=zeros + wd=0.1, scaled | zeros | 0.1 | 4 | a100.4gpu | 128 | 8 | 4 | 512 | 10 000 | 1 000 | Llama-3.2-1B_ft_lp_zeros_wd01_6408ceae |
+
+#### Llama 3B (Jobs 15–18)
+
+| # | Description | init strategy | weight_decay | num_gpus | instance_type | total_batch_size | grad_accum | per_device_bs | max_sequence_length | max_steps | warmup_steps | model_slug |
+|---|-------------|---------------|--------------|----------|---------------|------------------|------------|---------------|---------------------|-----------|--------------|------------|
+| 15 | Llama 3B, lin-proj init=normal(0, 1e-5), scaled | normal_1e-5 | 0.01 | 4 | a100.4gpu | 128 | 16 | 2 | 512 | 10 000 | 1 000 | Llama-3.2-3B_ft_lp_normal1e5_bf01246c |
+| 16 | Llama 3B, lin-proj init=zeros, scaled | zeros | 0.01 | 4 | a100.4gpu | 128 | 16 | 2 | 512 | 10 000 | 1 000 | Llama-3.2-3B_ft_lp_zeros_10f13975 |
+| 17 | Llama 3B, lin-proj init=normal(0, 1e-5) + wd=0.1, scaled | normal_1e-5 | 0.1 | 4 | a100.4gpu | 128 | 16 | 2 | 512 | 10 000 | 1 000 | Llama-3.2-3B_ft_lp_normal1e5_wd01_e14526c2 |
+| 18 | Llama 3B, lin-proj init=zeros + wd=0.1, scaled | zeros | 0.1 | 4 | a100.4gpu | 128 | 16 | 2 | 512 | 10 000 | 1 000 | Llama-3.2-3B_ft_lp_zeros_wd01_eee40cae |
+
+**Implemented in `scripts/jobs/run_training.py`** as `linear_projection_embeddings_init_ablation_scaled_experiments()`; output dirs under `artifacts/experiments_in_progress/linear-projection-embeddings-init-ablation-scaled/<model_slug>_<description_short>_<cmd_hash>`.
+
+**Key differences from POC init-ablation jobs (Jobs 7–10):**
+- `num_gpus`: 1 → 4 (`instance_type`: `a100.1gpu` → `a100.4gpu`)
+- `max_steps`: 1 000 → 10 000
+- `warmup_steps`: 100 → 1 000
+- `gradient_accumulation_steps`: 32 → 8 (1B) / 16 (3B) — maintains total_batch_size=128
+- Covers both Llama 1B and Llama 3B (Jobs 7–10 were 1B only)
+
 ---
 
 ## Results
@@ -170,6 +211,26 @@ Implemented in `scripts/jobs/run_training.py` as `linear_projection_embeddings_s
 | linear-projection-embeddings-init-ablation | Llama-3.2-1B_ft_lp_zeros_wd01_a1ca74fd     | zeros       | 0.1          | 50.74 | 29.56     | 38.18 | 10.25    |
 | linear-projection-embeddings-poc           | Llama-3.2-1B_ft_emb_a16e753d               | —           | 0.01         | 49.17 | 30.23     | 40.32 | 9.72     |
 | original_models                            | Llama-3.2-1B                               | —           | —            | 48.78 | 30.13     | 40.80 | 9.49     |
+
+### Scaled weight init ablation results — Llama 1B (Jobs 11–14)
+
+| experiment | model | init | weight_decay | arc | hellaswag | mmlu | mmlu_pro |
+|------------|-------|------|--------------|-----|-----------|------|----------|
+| linear-projection-embeddings-init-ablation-scaled | Llama-3.2-1B_ft_lp_normal1e5_dda725d4 | normal_1e-5 | 0.01 | — | — | — | — |
+| linear-projection-embeddings-init-ablation-scaled | Llama-3.2-1B_ft_lp_zeros_8ab4dd26 | zeros | 0.01 | — | — | — | — |
+| linear-projection-embeddings-init-ablation-scaled | Llama-3.2-1B_ft_lp_normal1e5_wd01_1ca51b12 | normal_1e-5 | 0.1 | — | — | — | — |
+| linear-projection-embeddings-init-ablation-scaled | Llama-3.2-1B_ft_lp_zeros_wd01_6408ceae | zeros | 0.1 | — | — | — | — |
+| original_models | Llama-3.2-1B | — | — | 48.78 | 30.13 | 40.80 | 9.49 |
+
+### Scaled weight init ablation results — Llama 3B (Jobs 15–18)
+
+| experiment | model | init | weight_decay | arc | hellaswag | mmlu | mmlu_pro |
+|------------|-------|------|--------------|-----|-----------|------|----------|
+| linear-projection-embeddings-init-ablation-scaled | Llama-3.2-3B_ft_lp_normal1e5_bf01246c | normal_1e-5 | 0.01 | — | — | — | — |
+| linear-projection-embeddings-init-ablation-scaled | Llama-3.2-3B_ft_lp_zeros_10f13975 | zeros | 0.01 | — | — | — | — |
+| linear-projection-embeddings-init-ablation-scaled | Llama-3.2-3B_ft_lp_normal1e5_wd01_e14526c2 | normal_1e-5 | 0.1 | — | — | — | — |
+| linear-projection-embeddings-init-ablation-scaled | Llama-3.2-3B_ft_lp_zeros_wd01_eee40cae | zeros | 0.1 | — | — | — | — |
+| original_models | Llama-3.2-3B | — | — | 58.77 | 44.40 | 56.96 | 11.80 |
 
 <!-- END GENERATED TABLES -->
 
@@ -365,3 +426,4 @@ Near-zero initialisation completely resolves the collapse. Below is the full abl
 - 2025-02-18 Results updated (v4): 3B scaled evaluation complete. 3B baseline (Job 6) is best fine-tuned result overall: ARC 60.69 (+1.92 vs original 3B), MMLU-Pro 11.95 (+0.15), with small regressions on HellaSwag (−1.57) and MMLU (−2.87 ⚠️). 3B linear-projection (Job 5) suffers near-complete collapse despite 10k steps: MMLU=0.00, HellaSwag=4.75 — similar to the 1B POC at only 500 steps, confirming that the instability is **amplified at larger model scale**. The 3B model did not partially recover the way the 1B model did. Architecture verdict: catastrophic failure across all scales tested. Must not run further scaled experiments without fixing zero-init + LR first. MMLU regression in baseline jobs (−2.87 pts 3B, −3.34 pts 1B) is now confirmed systematic across both scales — likely a training data distribution issue.
 - 2025-02-18 Weight init ablation added (Jobs 7–10): 4 variants on Llama 1B — (normal std=1e-5) × (wd=0.01 | wd=0.1) and (zeros) × (wd=0.01 | wd=0.1). 1 GPU, total_batch_size=128, max_steps=1000, warmup_steps=100. New code: `embedding_linear_proj_init` arg in `arguments.py`, init logic in `build_model_tokenizer.py`, function `linear_projection_embeddings_init_ablation_experiments()` in `run_training.py`. Goal: validate that near-zero initialisation eliminates early-training collapse and identify whether weight decay further stabilises training.
 - 2025-02-18 Results updated (v5): Weight init ablation evaluation complete. Near-zero init fully resolves catastrophic collapse: all 4 variants reach ARC 49.5–50.7, HellaSwag 29.4–30.0, MMLU-Pro 9.9–10.3 — matching or exceeding the original 1B baseline on ARC and MMLU-Pro. MMLU regression (~−2 pts) confirmed as training-data distribution effect (present in all fine-tuned models). Best config: zeros init + wd=0.1 (Job 10): ARC 50.74, MMLU-Pro 10.25. Higher weight decay (0.1) gives small consistent boost. Architecture hypothesis validated at POC scale. Next: scale winning config (zeros + wd=0.1) to 4-GPU / 10k-step regime for both 1B and 3B.
+- 2025-02-18 Scaled weight init ablation added (Jobs 11–18): replicate all 4 init variants (normal_1e-5 × {wd=0.01, wd=0.1}, zeros × {wd=0.01, wd=0.1}) on both Llama 1B and Llama 3B with 4 GPUs, 10k steps, 1000 warmup steps, total_batch_size=128. New function `linear_projection_embeddings_init_ablation_scaled_experiments()` in `run_training.py`. Goal: confirm that near-zero init stability holds at full scale for both model sizes and identify the best init/wd config for 3B.

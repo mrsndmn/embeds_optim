@@ -219,6 +219,80 @@ def linear_projection_embeddings_init_ablation_experiments() -> list[dict]:
     return configs
 
 
+def linear_projection_embeddings_init_ablation_scaled_experiments() -> list[dict]:
+    """Weight init ablation for linear projection, scaled: 4 variants × {Llama 1B, Llama 3B}.
+
+    Matches the POC init-ablation variants but uses 4 GPUs, 10k steps, 1000 warmup steps,
+    and total_batch_size=128 sequences (maintained via adjusted grad_accum per model size).
+
+    1B: per_device=4, grad_accum=8  → total_batch_size = 4*4*8 = 128
+    3B: per_device=2, grad_accum=16 → total_batch_size = 2*4*16 = 128
+
+    Variants:
+      1) normal_1e-5           — normal init, mean=0, std=1e-5
+      2) zeros                 — zero-initialised linear layer
+      3) normal_1e-5 + wd=0.1 — (1) with weight_decay=0.1
+      4) zeros + wd=0.1       — (2) with weight_decay=0.1
+    """
+    experiment_group = "linear-projection-embeddings-init-ablation-scaled"
+    experiment_slug = "linear_projection_init_ablation_scaled"
+    num_gpus = 4
+    instance_type = "a100.4gpu"
+    max_sequence_length = 512
+    max_steps = 10000
+    warmup_steps = 1000
+    limit_dataset_items = 0
+    embedding_low_dim = 128
+
+    # (model_checkpoint, per_device_bs, grad_accum)
+    model_configs = [
+        (BASELINE_MODELS[0], 4, 8),   # Llama 1B: 4*4*8=128
+        (BASELINE_MODELS[1], 2, 16),  # Llama 3B: 2*4*16=128
+    ]
+
+    variants = [
+        # (description_short, description, proj_init, weight_decay)
+        ("ft_lp_normal1e5",       "linear-proj init=normal_1e-5",        "normal_1e-5", 0.01),
+        ("ft_lp_zeros",           "linear-proj init=zeros",               "zeros",       0.01),
+        ("ft_lp_normal1e5_wd01",  "linear-proj init=normal_1e-5 wd=0.1", "normal_1e-5", 0.1),
+        ("ft_lp_zeros_wd01",      "linear-proj init=zeros wd=0.1",        "zeros",       0.1),
+    ]
+
+    configs = []
+    for model_checkpoint, per_device_train_batch_size, gradient_accumulation_steps in model_configs:
+        model_slug = model_checkpoint.split("/")[-1]
+        for description_short, description, proj_init, weight_decay in variants:
+            args_parts = [
+                f"--model_checkpoint {model_checkpoint}",
+                f"--limit_dataset_items {limit_dataset_items}",
+                f"--gradient_accumulation_steps {gradient_accumulation_steps}",
+                f"--per_device_train_batch_size {per_device_train_batch_size}",
+                f"--max_sequence_length {max_sequence_length}",
+                f"--max_steps {max_steps}",
+                f"--warmup_steps {warmup_steps}",
+                f"--optimized_params embeddings_linear_projection",
+                f"--embedding_low_dim {embedding_low_dim}",
+                f"--embedding_linear_proj_init {proj_init}",
+                f"--weight_decay {weight_decay}",
+            ]
+            args_for_hash = " ".join(args_parts).strip()
+            cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+            output_dir = os.path.join(
+                f"artifacts/experiments_in_progress/{experiment_group}",
+                f"{model_slug}_{description_short}_{cmd_hash}",
+            )
+            configs.append({
+                "args": args_for_hash,
+                "output_dir": output_dir,
+                "description": f"{description} ({model_slug})",
+                "cmd_hash": cmd_hash,
+                "instance_type": instance_type,
+                "experiment_slug": experiment_slug,
+                "num_gpus": num_gpus,
+            })
+    return configs
+
+
 def build_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch training jobs over a configurable grid.")
 
@@ -322,6 +396,7 @@ if __name__ == "__main__":
         *linear_projection_embeddings_scaled_experiments(),
         *linear_projection_embeddings_scaled_3b_experiments(),
         *linear_projection_embeddings_init_ablation_experiments(),
+        *linear_projection_embeddings_init_ablation_scaled_experiments(),
     ]
 
 
