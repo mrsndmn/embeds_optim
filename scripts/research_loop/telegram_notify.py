@@ -226,14 +226,18 @@ def _send_telegram_photo(
     token: str,
     chat_id: str,
     png_path: Path,
+    reply_to_message_id: Optional[int] = None,
 ) -> Optional[requests.Response]:
     """Send a PNG file as a photo to the chat. Returns response or None on failure."""
     url = f"https://api.telegram.org/bot{token}/sendPhoto"
+    data: Dict[str, object] = {"chat_id": chat_id}
+    if reply_to_message_id is not None:
+        data["reply_to_message_id"] = reply_to_message_id
     try:
         with open(png_path, "rb") as f:
             resp = requests.post(
                 url,
-                data={"chat_id": chat_id},
+                data=data,
                 files={"photo": f},
                 timeout=30,
             )
@@ -305,7 +309,7 @@ def send_stage_notification(
         else:
             # table
             try:
-                png_path = md_table_to_png(content, output_path=None, width=1200)
+                png_path = md_table_to_png(content, output_path=None)
                 photo_resp = _send_telegram_photo(token, chat_id, png_path)
                 if photo_resp is not None:
                     all_responses.append(photo_resp)
@@ -401,6 +405,75 @@ def send_telegram_reply(
         except requests.RequestException as exc:
             logger.warning("Failed to send Telegram reply: %s", exc)
     return result
+
+
+def send_telegram_reply_markdown(
+    token: str,
+    chat_id: str,
+    body: str,
+    reply_to_message_id: Optional[int] = None,
+) -> List[requests.Response]:
+    """Send a markdown reply with the same logic as send_stage_notification.
+
+    Splits body into text and table segments; tables are sent as PNG images,
+    text is formatted for MarkdownV2 and split at TELEGRAM_TEXT_LIMIT.
+    """
+    body = (body or "").strip() or "(no response)"
+    segments = _split_body_into_segments(body)
+    all_responses: List[requests.Response] = []
+    max_prefix_len = 12
+    first_message = True
+
+    for seg_type, content in segments:
+        if seg_type == "text":
+            if not content.strip():
+                continue
+            formatted = _format_markdown_for_telegram(content)
+            parts = _split_text_for_telegram(formatted, limit=TELEGRAM_TEXT_LIMIT - max_prefix_len)
+            reply_id = reply_to_message_id if first_message else None
+            all_responses.extend(
+                _send_telegram_text_parts(
+                    token, chat_id, parts,
+                    add_part_prefix=len(parts) > 1,
+                    reply_to_message_id=reply_id,
+                )
+            )
+            first_message = False
+        else:
+            try:
+                png_path = md_table_to_png(content, output_path=None)
+                photo_resp = _send_telegram_photo(
+                    token, chat_id, png_path,
+                    reply_to_message_id=reply_to_message_id if first_message else None,
+                )
+                if photo_resp is not None:
+                    all_responses.append(photo_resp)
+                first_message = False
+            except (RuntimeError, OSError) as exc:
+                logger.warning("Table-to-PNG failed for /q reply, sending as code block: %s", exc)
+                formatted = _format_markdown_for_telegram(content)
+                parts = _split_text_for_telegram(formatted, limit=TELEGRAM_TEXT_LIMIT - max_prefix_len)
+                reply_id = reply_to_message_id if first_message else None
+                all_responses.extend(
+                    _send_telegram_text_parts(
+                        token, chat_id, parts,
+                        add_part_prefix=len(parts) > 1,
+                        reply_to_message_id=reply_id,
+                    )
+                )
+                first_message = False
+
+    if first_message:
+        all_responses.extend(
+            _send_telegram_text_parts(
+                token, chat_id,
+                [_escape_markdownv2_safe(body)],
+                add_part_prefix=False,
+                reply_to_message_id=reply_to_message_id,
+            )
+        )
+
+    return all_responses
 
 
 def get_updates(

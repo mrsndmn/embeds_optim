@@ -33,6 +33,7 @@ from .telegram_notify import (
     parse_help_command,
     parse_q_command,
     send_telegram_reply,
+    send_telegram_reply_markdown,
     set_message_reaction,
 )
 from .stages import (
@@ -376,7 +377,7 @@ async def async_main() -> None:
                                 question,
                                 langfuse_context={"operation": "telegram_q"},
                             )
-                            send_telegram_reply(
+                            send_telegram_reply_markdown(
                                 token, chat_id, response or "(no response)",
                                 reply_to_message_id=message_id,
                             )

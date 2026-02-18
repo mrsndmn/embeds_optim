@@ -67,7 +67,7 @@ _SCRIPT_BLOCK = """
 def md_table_to_png(
     md_content: str,
     output_path: Path | None = None,
-    width: int = 1200,
+    width: int = 2100,
 ) -> Path:
     """
     Convert a markdown table string to a PNG image file.
