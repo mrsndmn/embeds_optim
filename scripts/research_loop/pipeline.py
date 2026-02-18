@@ -126,7 +126,7 @@ class ResearchPipeline:
             debug_context = "\n\n".join(debug_context_parts)
 
             try:
-                agent_response = await ctx.agent.debug_failure(
+                agent_response, _ = await ctx.agent.debug_failure(
                     stage_name=stage.name,
                     job_name=failed_job_name or "(unknown)",
                     logs=logs or result.output,

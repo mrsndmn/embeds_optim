@@ -17,7 +17,7 @@ import uuid
 from contextlib import nullcontext
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # Async-safe: current session span for Langfuse (not stored on self)
 _session_span_var: ContextVar[Any] = ContextVar("research_loop_session_span", default=None)
@@ -581,10 +581,10 @@ class AgentHelper:
         initial_prompt: str,
         extra_context: str = "",
         langfuse_context: Optional[Dict[str, Any]] = None,
-    ) -> str:
+    ) -> Tuple[str, str]:
         """Start a ``ClaudeSDKClient`` session and send the first prompt.
 
-        Returns the agent's first response text.
+        Returns (response, final_output): full response text and last agent message only.
         """
         full_context = self._experiment_context()
         if extra_context:
@@ -623,8 +623,8 @@ class AgentHelper:
         await client.query(initial_prompt)
         return await self._drain_response(session_span, initial_prompt)
 
-    async def send(self, prompt: str) -> str:
-        """Send a follow-up message in the current session."""
+    async def send(self, prompt: str) -> Tuple[str, str]:
+        """Send a follow-up message in the current session. Returns (response, final_output)."""
         if self._active_client is None:
             raise RuntimeError("No active session — call open_session first")
         session_span = _session_span_var.get()
@@ -681,9 +681,11 @@ class AgentHelper:
         prompt: str,
         timeout_seconds: float = 1800.0,
         first_message_timeout_seconds: float = 300.0,
-    ) -> str:
+    ) -> Tuple[str, str]:
         """Read all messages from the current session until a ResultMessage.
 
+        Returns (response, final_output) where response is the full concatenated
+        agent text and final_output is the last AssistantMessage text only.
         session_span: Langfuse session observation (or None); passed explicitly,
             not stored on self. Its output is updated with the response.
         prompt: The user prompt for this turn (for the generation child).
@@ -698,11 +700,12 @@ class AgentHelper:
         total_cost = 0.0
         usage_details: Optional[Dict[str, int]] = None
         first_message_seen = False
+        last_assistant_text = ""
 
         message_index = 0
 
-        async def _collect():
-            nonlocal total_cost, usage_details, first_message_seen, message_index
+        async def _collect() -> Tuple[str, str]:
+            nonlocal total_cost, usage_details, first_message_seen, message_index, last_assistant_text
             self._log.info(
                 "Draining response… (first message timeout=%.0fs, total=%.0fs)",
                 first_message_timeout_seconds, timeout_seconds,
@@ -740,14 +743,18 @@ class AgentHelper:
                 )
                 self._display_message(message)
                 if isinstance(message, AssistantMessage):
-                    text_parts.append(_collect_text(message))
+                    t = _collect_text(message)
+                    text_parts.append(t)
+                    last_assistant_text = t
                 elif isinstance(message, ResultMessage):
                     total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
                     usage_details = _usage_from_result_message(message)
-                    return "\n".join(text_parts)
-            return "\n".join(text_parts)
+                    full = "\n".join(text_parts)
+                    return (full, last_assistant_text or full)
+            full = "\n".join(text_parts)
+            return (full, last_assistant_text or full)
 
-        response = await asyncio.wait_for(_collect(), timeout=timeout_seconds)
+        response, final_output = await asyncio.wait_for(_collect(), timeout=timeout_seconds)
         if session_span is not None:
             try:
                 turn_index = self._session_turn_count
@@ -833,7 +840,7 @@ class AgentHelper:
             len(response),
         )
         self._log.debug("Response:\n%s", response[:1000])
-        return response
+        return (response, final_output)
 
     # -- high-level convenience methods ------------------------------------
 
@@ -843,7 +850,7 @@ class AgentHelper:
         job_name: str,
         logs: str,
         context: str = "",
-    ) -> str:
+    ) -> Tuple[str, str]:
         """Multi-turn debug session: analyse failure, fix code, verify."""
         safe = lambda s: re.sub(r"[^\w\-.]", "_", s)[:80]
         log_path = Path("/tmp") / f"debug_{safe(stage_name)}_{safe(job_name)}_{uuid.uuid4().hex}.log"
@@ -874,7 +881,7 @@ Full job logs are in the file below (consider this file may be large!):
 4. Print a concise summary of what you found and what you did.
 """
         try:
-            response = await self.open_session(
+            response, final_output = await self.open_session(
                 initial_prompt,
                 langfuse_context={
                     "operation": "debug",
@@ -882,7 +889,7 @@ Full job logs are in the file below (consider this file may be large!):
                     "job_name": job_name,
                 },
             )
-            return response
+            return (response, final_output)
         finally:
             await self.close_session()
 
@@ -923,7 +930,7 @@ Print your hypotheses in a structured format.
         self,
         hypothesis: str,
         experiment_slug: str,
-    ) -> str:
+    ) -> Tuple[str, str]:
         """Ask the agent to write a full experiment plan file.
 
         Uses multi-turn so the agent can read existing code and plans
@@ -957,21 +964,21 @@ Follow the experiment plan format described in your system prompt. Specifically:
 6. Print a short summary of the plan.
 """
         try:
-            response = await self.open_session(
+            response, final_output = await self.open_session(
                 prompt,
                 langfuse_context={
                     "operation": "plan",
                     "experiment_slug": experiment_slug,
                 },
             )
-            return response
+            return (response, final_output)
         finally:
             await self.close_session()
 
     async def implement_experiment(
         self,
         experiment_slug: str,
-    ) -> str:
+    ) -> Tuple[str, str]:
         """Multi-turn session: implement code changes from an experiment plan."""
         plan = (Path(self.workdir) / "experiments" / f"{experiment_slug}.md").read_text(
             encoding="utf-8",
@@ -1000,18 +1007,18 @@ Below is the experiment plan. Implement all required code changes.
 6. Print a summary of all files changed.
 """
         try:
-            response = await self.open_session(
+            response, final_output = await self.open_session(
                 prompt,
                 langfuse_context={
                     "operation": "implement",
                     "experiment_slug": experiment_slug,
                 },
             )
-            return response
+            return (response, final_output)
         finally:
             await self.close_session()
 
-    async def test_changes(self, experiment_slug: str) -> str:
+    async def test_changes(self, experiment_slug: str) -> Tuple[str, str]:
         """Multi-turn session: create pytest tests and run sanity checks on implemented changes."""
         prompt = f"""\
 ## Task: test changes for experiment `{experiment_slug}`
@@ -1039,18 +1046,18 @@ Below is the experiment plan. Implement all required code changes.
 7. Print a test summary: what passed, what failed, what was fixed, and which tests were added.
 """
         try:
-            response = await self.open_session(
+            response, final_output = await self.open_session(
                 prompt,
                 langfuse_context={
                     "operation": "test",
                     "experiment_slug": experiment_slug,
                 },
             )
-            return response
+            return (response, final_output)
         finally:
             await self.close_session()
 
-    async def review_changes(self, experiment_slug: str) -> str:
+    async def review_changes(self, experiment_slug: str) -> Tuple[str, str]:
         """Multi-turn session: review uncommitted or recent changes."""
         prompt = f"""\
 ## Task: review changes for experiment `{experiment_slug}`
@@ -1068,18 +1075,18 @@ Below is the experiment plan. Implement all required code changes.
 5. Print a review summary: approved / changes made / blockers.
 """
         try:
-            response = await self.open_session(
+            response, final_output = await self.open_session(
                 prompt,
                 langfuse_context={
                     "operation": "review",
                     "experiment_slug": experiment_slug,
                 },
             )
-            return response
+            return (response, final_output)
         finally:
             await self.close_session()
 
-    async def analyze_results(self, results_table: str, experiment_slug: str) -> str:
+    async def analyze_results(self, results_table: str, experiment_slug: str) -> Tuple[str, str]:
         """Analyse evaluation results and update experiment plan."""
         experiment_plan_path = f"experiments/{experiment_slug}.md"
         prompt = f"""\
@@ -1104,13 +1111,13 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
 6. Print a concise summary with your findings and recommendations.
 """
         try:
-            response = await self.open_session(
+            response, final_output = await self.open_session(
                 prompt,
                 langfuse_context={
                     "operation": "analyze",
                     "experiment_slug": experiment_slug,
                 },
             )
-            return response
+            return (response, final_output)
         finally:
             await self.close_session()

@@ -240,7 +240,7 @@ async def run_debug_job(args: argparse.Namespace) -> None:
         f"{job_id}. No pipeline stage context available."
     )
     try:
-        response = await ctx.agent.debug_failure(
+        response, _ = await ctx.agent.debug_failure(
             stage_name="debug",
             job_name=job_id,
             logs=logs,

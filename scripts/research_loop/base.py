@@ -56,6 +56,9 @@ class StageResult:
     failed_jobs: List[Dict[str, Any]] = field(default_factory=list)
     succeeded_jobs: List[str] = field(default_factory=list)
     output: str = ""
+    """Full stage output (logs, subprocess stdout, etc.)."""
+    final_output: str = ""
+    """Agent message only (used e.g. for Telegram notifications)."""
     extra: Dict[str, Any] = field(default_factory=dict)
 
 

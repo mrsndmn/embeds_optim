@@ -62,9 +62,10 @@ def send_stage_notification(stage_name: str, result: StageResult) -> None:
         f"Status: {result.status.value}",
         result.message or "(no message)",
     ]
-    if result.status == StageStatus.SUCCESS and result.output:
+    body = (result.final_output or result.output or "").strip()
+    if result.status == StageStatus.SUCCESS and body:
         lines.append("Output:")
-        lines.append(result.output.strip())
+        lines.append(body)
     text = "\n".join(lines)
     # Reserve space for "[part/total]\n" when splitting (max ~12 chars for "[999/999]\n")
     max_prefix_len = 12

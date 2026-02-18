@@ -40,12 +40,15 @@ class AnalysisStage(PipelineStage):
                 status=StageStatus.FAILED,
                 message="Analysis requires current_experiment_slug (experiment_slug CLI argument).",
             )
-        response = await ctx.agent.analyze_results(results_table, experiment_slug=slug)
+        response, final_output = await ctx.agent.analyze_results(
+            results_table, experiment_slug=slug
+        )
         ctx.log_action(f"Analysis output:\n{response}")
 
         return StageResult(
             status=StageStatus.SUCCESS,
             message="Results analysed and experiment plans updated",
             output=response,
+            final_output=final_output,
             extra={"analysis": response},
         )

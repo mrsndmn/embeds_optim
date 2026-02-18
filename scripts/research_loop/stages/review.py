@@ -25,7 +25,7 @@ class ReviewStage(PipelineStage):
 
         ctx.log_action(f"Reviewing changes for experiment: {slug}")
 
-        response = await ctx.agent.review_changes(slug)
+        response, final_output = await ctx.agent.review_changes(slug)
         ctx.log_action(f"Review stage output:\n{response}")
 
         # Heuristic: look for blocking issues
@@ -44,6 +44,7 @@ class ReviewStage(PipelineStage):
                 status=StageStatus.FAILED,
                 message=f"Review found blockers for {slug}",
                 output=response,
+                final_output=final_output,
                 extra={"experiment_slug": slug},
             )
 
@@ -51,5 +52,6 @@ class ReviewStage(PipelineStage):
             status=StageStatus.SUCCESS,
             message=f"Review passed for {slug}",
             output=response,
+            final_output=final_output,
             extra={"experiment_slug": slug},
         )

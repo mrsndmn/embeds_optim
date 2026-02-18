@@ -25,7 +25,7 @@ class TestingStage(PipelineStage):
 
         ctx.log_action(f"Testing changes for experiment: {slug}")
 
-        response = await ctx.agent.test_changes(slug)
+        response, final_output = await ctx.agent.test_changes(slug)
         ctx.log_action(f"Testing stage output:\n{response}")
 
         # Heuristic: if the agent mentions "FAIL" or "error" prominently,
@@ -46,6 +46,7 @@ class TestingStage(PipelineStage):
                 status=StageStatus.FAILED,
                 message=f"Tests found issues for {slug}",
                 output=response,
+                final_output=final_output,
                 extra={"experiment_slug": slug},
             )
 
@@ -53,5 +54,6 @@ class TestingStage(PipelineStage):
             status=StageStatus.SUCCESS,
             message=f"Tests passed for {slug}",
             output=response,
+            final_output=final_output,
             extra={"experiment_slug": slug},
         )

@@ -41,5 +41,6 @@ class HypothesisStage(PipelineStage):
             status=StageStatus.SUCCESS,
             message="Hypotheses generated",
             output=response,
+            final_output=response,
             extra={"hypotheses_raw": response},
         )

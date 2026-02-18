@@ -40,12 +40,13 @@ class CodingStage(PipelineStage):
 
         ctx.log_action(f"Implementing code changes for experiment: {slug}")
 
-        response = await ctx.agent.implement_experiment(slug)
+        response, final_output = await ctx.agent.implement_experiment(slug)
         ctx.log_action(f"Coding stage output:\n{response}")
 
         return StageResult(
             status=StageStatus.SUCCESS,
             message=f"Code changes implemented for {slug}",
             output=response,
+            final_output=final_output,
             extra={"experiment_slug": slug},
         )

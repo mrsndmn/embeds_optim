@@ -63,7 +63,7 @@ class ExperimentPlanningStage(PipelineStage):
 
         ctx.log_action(f"Planning experiment with slug: {slug}")
 
-        response = await ctx.agent.plan_experiment(
+        response, final_output = await ctx.agent.plan_experiment(
             hypothesis=hypothesis_text,
             experiment_slug=slug,
         )
@@ -81,11 +81,13 @@ class ExperimentPlanningStage(PipelineStage):
                 status=StageStatus.FAILED,
                 message=f"Agent did not create experiments/{slug}.md",
                 output=response,
+                final_output=final_output,
             )
 
         return StageResult(
             status=StageStatus.SUCCESS,
             message=f"Experiment plan created: experiments/{slug}.md",
             output=response,
+            final_output=final_output,
             extra={"experiment_slug": slug},
         )
