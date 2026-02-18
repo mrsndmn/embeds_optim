@@ -1108,7 +1108,7 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
    **Results** and **Conclusions** sections with actual numbers.
 4. Commit the updated plan: `git add {experiment_plan_path} && git commit -m "results: update {experiment_slug}"`.
 5. Suggest next steps (hyper-parameter changes, new experiments, further evaluation).
-6. Print a concise summary with your findings and recommendations.
+6. Print a concise summary with your findings and recommendations. Add agregated benchmark results to the summary. Format tables using Markdown with space padding for alignment.
 """
         try:
             response, final_output = await self.open_session(
