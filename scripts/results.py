@@ -132,8 +132,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--tablefmt",
-        choices=("simple", "latex"),
-        default="simple",
+        choices=("simple", "latex", "github"),
+        default="github",
         help="Output table format.",
     )
     parser.add_argument(
