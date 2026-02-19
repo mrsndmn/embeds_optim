@@ -636,7 +636,7 @@ if __name__ == "__main__":
         *linear_projection_embeddings_init_ablation_experiments(),
         *linear_projection_embeddings_init_ablation_scaled_experiments(),
         *random_reinit_embeddings_experiments(),
-        *random_reinit_embeddings_low_dim_ablation_experiments(),
+        # *random_reinit_embeddings_low_dim_ablation_experiments(),
         *random_reinit_embeddings_low_dim_ablation_128k_experiments(),
     ]
 
