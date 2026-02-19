@@ -7,9 +7,11 @@ AVAILABLE_OPTIMIZED_PARAMS = [
     "full",
     "lora",
     "embeddings",
+    "embeddings_reinit",
     "lm_head",
     "embeddings_lm_head",
     "embeddings_linear_projection",
+    "embeddings_linear_projection_reinit",
 ]
 
 @dataclass

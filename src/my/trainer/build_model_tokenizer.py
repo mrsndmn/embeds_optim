@@ -122,6 +122,54 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         for p in composite.linear.parameters():
             p.requires_grad = True
 
+    elif optimized_params == "embeddings_reinit":
+        # Reinitialise embed_tokens with normal(mean=0, std=1/sqrt(hidden_size)), then train it.
+        _untie_lm_head_embeds(model, config)
+
+        hidden_size = config.hidden_size
+        std = hidden_size ** -0.5
+        nn.init.normal_(model.model.embed_tokens.weight, mean=0.0, std=std)
+        print(f"[build_model] embeddings_reinit: reinitialised embed_tokens with normal(0, {std:.6f})")
+
+        freeze_model(model)
+        for p in model.model.embed_tokens.parameters():
+            p.requires_grad = True
+
+    elif optimized_params == "embeddings_linear_projection_reinit":
+        # Same as embeddings_linear_projection but BOTH embedding tables are randomly reinitialised.
+        # low_dim_embed and high_dim_embed: normal(mean=0, std=1/sqrt(hidden_size)).
+        # linear: default kaiming-uniform init (PyTorch default — no override).
+        low_dim = training_args.embedding_low_dim
+
+        config.use_embedding_linear_projection = True
+        config.embedding_low_dim = low_dim
+
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=config.vocab_size,
+            embedding_low_dim=low_dim,
+            hidden_size=config.hidden_size,
+            padding_idx=config.pad_token_id,
+        )
+
+        # Reinitialise both embedding tables with normal(mean=0, std=1/sqrt(hidden_size))
+        hidden_size = config.hidden_size
+        std = hidden_size ** -0.5
+        nn.init.normal_(composite.high_dim_embed.weight, mean=0.0, std=std)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=std)
+        print(f"[build_model] embeddings_linear_projection_reinit: reinitialised high_dim_embed and low_dim_embed with normal(0, {std:.6f})")
+        print(f"[build_model] embeddings_linear_projection_reinit: linear projection uses default kaiming-uniform init")
+
+        model.model.embed_tokens = composite
+        _untie_lm_head_embeds(model, config)
+
+        freeze_model(model)
+        for p in composite.low_dim_embed.parameters():
+            p.requires_grad = True
+        for p in composite.linear.parameters():
+            p.requires_grad = True
+
     elif optimized_params == "lora":
         from peft import LoraConfig, TaskType
 
