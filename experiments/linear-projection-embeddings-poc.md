@@ -284,11 +284,11 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 
 ### Random reinit results — Llama 1B (Jobs 19–20)
 
-| experiment | model | reinit | optimized_params | arc | hellaswag | mmlu | mmlu_pro |
-|------------|-------|--------|-----------------|-----|-----------|------|----------|
-| random-reinit-embeddings | Llama-3.2-1B_ft_reinit_lp_… | normal(0,1/√d) | embeddings_linear_projection_reinit | — | — | — | — |
-| random-reinit-embeddings | Llama-3.2-1B_ft_reinit_emb_… | normal(0,1/√d) | embeddings_reinit | — | — | — | — |
-| original_models | Llama-3.2-1B | — | — | 48.78 | 30.13 | 40.80 | 9.49 |
+| experiment               | model                                  | reinit         | optimized_params                    | arc   | hellaswag | mmlu  | mmlu_pro |
+|--------------------------|----------------------------------------|----------------|-------------------------------------|-------|-----------|-------|----------|
+| random-reinit-embeddings | Llama-3.2-1B_ft_reinit_lp_emb_8c0bf1f7 | normal(0,1/√d) | embeddings_linear_projection_reinit | 44.21 | 24.02     | 20.64 | 5.11     |
+| random-reinit-embeddings | Llama-3.2-1B_ft_reinit_emb_bcc573e0    | normal(0,1/√d) | embeddings_reinit                   | 42.72 | 24.98     | 14.21 | 3.39     |
+| original_models          | Llama-3.2-1B                           | —              | —                                   | 48.78 | 30.13     | 40.80 | 9.49     |
 
 <!-- END GENERATED TABLES -->
 
@@ -296,7 +296,7 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 
 ## Conclusions
 
-**Overall conclusion: Near-zero initialisation of the `linear` projection layer completely eliminates catastrophic collapse at both POC scale (Jobs 7–10, 1k steps / 1B) and full scale (Jobs 11–18, 10k steps / 1B & 3B). All scaled variants beat the original baselines on ARC; 3B variants match or exceed the original 3B on HellaSwag. The MMLU gap (~2 pts vs. originals) is systematic across every fine-tuned model and is a training-data distribution effect, not an architecture defect. The linear-projection architecture is now a confirmed viable training mode across both model sizes and step budgets.**
+**Overall conclusion: Near-zero initialisation of the `linear` projection layer completely eliminates catastrophic collapse at both POC scale (Jobs 7–10, 1k steps / 1B) and full scale (Jobs 11–18, 10k steps / 1B & 3B). All scaled variants beat the original baselines on ARC; 3B variants match or exceed the original 3B on HellaSwag. The MMLU gap (~2 pts vs. originals) is systematic across every fine-tuned model and is a training-data distribution effect, not an architecture defect. The linear-projection architecture is now a confirmed viable training mode across both model sizes and step budgets. Random reinitialisation of the embedding weights (Jobs 19–20) causes severe collapse regardless of whether a low-dim projection is used — the pretrained embedding initialisation is essential and cannot be discarded.**
 
 ---
 
@@ -511,19 +511,51 @@ Near-zero init stability confirmed at full scale (10k steps, 4 GPUs) for both Ll
 
 ---
 
+### Random reinit conclusions (Jobs 19–20)
+
+Random reinitialisation of the embedding table is **fatal** to model quality, regardless of optimisation regime. Results vs. pretrained-init baselines:
+
+| model / setting                                     | reinit         | optimized_params                    | ARC   | HellaSwag | MMLU  | MMLU-Pro |
+|-----------------------------------------------------|----------------|-------------------------------------|-------|-----------|-------|----------|
+| original 1B (no fine-tune)                          | —              | —                                   | 48.78 | **30.13** | **40.80** | 9.49 |
+| scaled emb baseline (Job 4, pretrained init)        | —              | embeddings                          | 50.45 | 29.09     | 37.46 | 10.09    |
+| lin-proj normal_1e-5 scaled (Job 11, pretrained init) | —            | embeddings_linear_projection        | 50.16 | 30.17     | **39.94** | 9.10 |
+| random reinit + lin-proj (Job 19) ⚠️               | normal(0,1/√d) | embeddings_linear_projection_reinit | 44.21 | 24.02     | 20.64 | 5.11     |
+| random reinit embeds only (Job 20) ⚠️               | normal(0,1/√d) | embeddings_reinit                   | 42.72 | 24.98     | 14.21 | 3.39     |
+
+**Key findings:**
+
+1. **Pretrained embedding initialisation is essential.** Both random-reinit variants collapse on MMLU (14–21 vs. 37–40 for pretrained-init fine-tunes) and MMLU-Pro (3–5 vs. 9–10). ARC (42–44 vs. 50) and HellaSwag (24 vs. 29–30) also regress substantially. This confirms the pretrained `embed_tokens` weights carry critical token semantics that cannot be discarded and relearned within 10k steps.
+
+2. **Random reinit + low-dim projection (Job 19) fares worse than kaiming-uniform-only lin-proj (Jobs 3/5).** Yet it is marginally *better* than plain reinit-only (Job 20) on MMLU (20.64 vs. 14.21) and MMLU-Pro (5.11 vs. 3.39), suggesting the projection path's kaiming-uniform linear weight at least provides a consistent gradient signal even when both embedding tables are random. However, neither job recovers to a useful quality level at 10k steps.
+
+3. **Plain reinit embeddings (Job 20) are worst overall.** ARC 42.72 (−6.06 vs. original), MMLU 14.21 (−26.59 vs. original), MMLU-Pro 3.39 (−6.10 vs. original). The model has effectively forgotten most of its pretrained knowledge: without a stable high-dim anchor (frozen pretrained embed), the embedding gradient landscape is essentially random and the rest of the transformer struggles to adapt.
+
+4. **The pretrained embedding anchor hypothesis is confirmed.** In the working lin-proj architecture (Jobs 11–18), `high_dim_embed` is frozen and preserves token semantics — only the small delta `linear(low_dim_embed(x))` is trained. Jobs 19 and 20 break this anchor by reinitialising (Job 19) or discarding it (Job 20), causing the same catastrophic forgetting seen with kaiming-uniform init of the linear layer in early experiments.
+
+5. **Comparison to the original user-requested experiments:**
+   - *Experiment A (Job 19): random reinit embeddings + low-dim projection* — collapses; not viable at 10k steps.
+   - *Experiment B (Job 20): random reinit embedding-only, no projection* — collapses even more severely; lowest MMLU and MMLU-Pro of all runs.
+
+6. **Both jobs show partial ARC recovery relative to the 1B POC kaiming-uniform lin-proj (Job 1: ARC 23.56).** ARC 42–44 suggests some structural language capability survives, but the model cannot answer knowledge-intensive questions (MMLU, MMLU-Pro) reliably.
+
+---
+
 **Recommended next steps:**
 
 1. **[Highest priority] Run comparison against the scaled embedding baseline on the same sequence length and token budget.** All init-ablation scaled runs used `max_sequence_length=512` while the scaled embedding baseline (Job 4) used `max_sequence_length=2048`. To make a fair apples-to-apples comparison, run lin-proj with normal_1e-5 + wd=0.01 and zeros + wd=0.1 on the 2048-token regime (same setup as Jobs 3–6) with near-zero init, and compare directly to Jobs 4 and 6.
 
-2. **Investigate 3B zeros+wd=0.01 HellaSwag anomaly (Job 16, 43.68).** Re-run with the same config to determine reproducibility. If reproducible, examine whether zeros init with low weight decay causes systematically slower HellaSwag learning at 3B scale.
+2. **Do not pursue random reinit variants further** without a fundamentally different strategy (e.g. a warm-start curriculum from the pretrained embeddings, or a very long training run with much more data). The 10k-step budget is insufficient for relearning token semantics from scratch.
 
-3. **Add a separate lower LR parameter group for `low_dim_embed` + `linear`.** Even with near-zero init, a dedicated LR (e.g. 0.1× the base LR) may further improve stability and allow larger `embedding_low_dim` values. Ablate at 1B scale with the now-confirmed stable init configs.
+3. **Investigate 3B zeros+wd=0.01 HellaSwag anomaly (Job 16, 43.68).** Re-run with the same config to determine reproducibility. If reproducible, examine whether zeros init with low weight decay causes systematically slower HellaSwag learning at 3B scale.
 
-4. **Ablate `embedding_low_dim`** (64 vs. 128 vs. 256) at 1B scale with normal_1e-5+wd=0.01 and zeros+wd=0.1. The scaled runs used dim=128; it is worth verifying whether a larger dim helps MMLU-Pro or a smaller dim is sufficient.
+4. **Add a separate lower LR parameter group for `low_dim_embed` + `linear`.** Even with near-zero init, a dedicated LR (e.g. 0.1× the base LR) may further improve stability and allow larger `embedding_low_dim` values. Ablate at 1B scale with the now-confirmed stable init configs.
 
-5. **Investigate the systematic MMLU regression** (~1–2 pts in all fine-tuned models). Affects both model sizes, all architectures, and all training regimes. Consider auditing the training dataset for MMLU-unfriendly content or evaluating MMLU-specific subsets at intermediate checkpoints.
+5. **Ablate `embedding_low_dim`** (64 vs. 128 vs. 256) at 1B scale with normal_1e-5+wd=0.01 and zeros+wd=0.1. The scaled runs used dim=128; it is worth verifying whether a larger dim helps MMLU-Pro or a smaller dim is sufficient.
 
-6. **Add an output-norm monitoring callback** (optional). Log the L2 norm ratio `‖linear(low_dim_embed(x))‖ / ‖high_dim_embed(x)‖` during training to confirm the projection starts near zero and grows smoothly. Useful for diagnosing instability in future hyperparameter sweeps.
+6. **Investigate the systematic MMLU regression** (~1–2 pts in all fine-tuned models with pretrained init). Affects both model sizes, all architectures, and all training regimes. Consider auditing the training dataset for MMLU-unfriendly content or evaluating MMLU-specific subsets at intermediate checkpoints.
+
+7. **Add an output-norm monitoring callback** (optional). Log the L2 norm ratio `‖linear(low_dim_embed(x))‖ / ‖high_dim_embed(x)‖` during training to confirm the projection starts near zero and grows smoothly. Useful for diagnosing instability in future hyperparameter sweeps.
 
 ---
 
@@ -541,3 +573,4 @@ Near-zero init stability confirmed at full scale (10k steps, 4 GPUs) for both Ll
 - 2025-02-18 Scaled weight init ablation added (Jobs 11–18): replicate all 4 init variants (normal_1e-5 × {wd=0.01, wd=0.1}, zeros × {wd=0.01, wd=0.1}) on both Llama 1B and Llama 3B with 4 GPUs, 10k steps, 1000 warmup steps, total_batch_size=128. New function `linear_projection_embeddings_init_ablation_scaled_experiments()` in `run_training.py`. Goal: confirm that near-zero init stability holds at full scale for both model sizes and identify the best init/wd config for 3B.
 - 2025-02-19 Results updated (v6): Scaled init-ablation evaluation complete (Jobs 11–18). All 8 models are healthy — zero-init stability confirmed at 10k steps for both 1B and 3B. Key findings: (1) 1B lin-proj matches scaled embedding baseline on ARC (49.54–50.73 vs. 50.45) and surpasses it on MMLU (38.73–39.94 vs. 37.46); (2) 3B lin-proj exceeds original 3B on HellaSwag (up to 45.91 vs. 44.40, +1.51) and matches it on ARC; (3) normal_1e-5 shows ~1 pt MMLU edge over zeros at 1B scale; (4) wd=0.1 effects are mixed at scale — helps ARC but hurts MMLU for 1B, helps HellaSwag/MMLU-Pro for 3B; (5) anomaly: 3B zeros+wd=0.01 (Job 16) HellaSwag=43.68 vs. 45.04–45.91 for other 3B variants — warrants re-run. Architecture hypothesis fully validated at scale: near-zero init makes linear-projection embeddings competitive with or superior to plain embedding fine-tuning across both model sizes.
 - 2025-02-19 Random reinit experiments added (Jobs 19–20): two new Llama 1B jobs on 8 GPUs (a100.8gpu), 10k steps, 1000 warmup steps, total_batch_size=128 (per_device=4, grad_accum=4, num_gpus=8). Job 19 reinitialises both embedding tables (normal std=1/√d_model) and uses kaiming-uniform init on the linear projection (wd=0.1). Job 20 reinitialises `embed_tokens` (normal std=1/√d_model) and trains embeddings only with no projection. New `optimized_params` modes: `embeddings_linear_projection_reinit` and `embeddings_reinit`. New function `random_reinit_embeddings_experiments()` added to `run_training.py`. Goal: isolate whether pretrained embedding initialisation is essential for stable training or whether the model can recover from random embedding reinit under each optimisation regime.
+- 2025-02-19 Results updated (v7): Random reinit evaluation complete (Jobs 19–20). Both random-reinit variants collapse severely: Job 19 (reinit + lin-proj): ARC 44.21, HellaSwag 24.02, MMLU 20.64, MMLU-Pro 5.11; Job 20 (reinit embed-only): ARC 42.72, HellaSwag 24.98, MMLU 14.21, MMLU-Pro 3.39 — worst MMLU/MMLU-Pro of all runs. Key verdict: pretrained embedding initialisation is essential; the frozen high-dim anchor in the working lin-proj architecture (Jobs 11–18) is the critical stabiliser. Random reinit discards this anchor and causes forgetting equivalent to or worse than kaiming-uniform linear init at early steps. Do not pursue random reinit variants without a fundamentally different training curriculum. Recommended next experiments: (1) seq-len 2048 apples-to-apples comparison for lin-proj vs. emb baseline; (2) separate LR group for projection params; (3) embedding_low_dim ablation.
