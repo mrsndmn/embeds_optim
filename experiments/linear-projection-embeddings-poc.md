@@ -264,6 +264,43 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 - Job 24 mirrors Job 20 at the new compute scale (no projection, reinit only)
 - No code changes beyond what Jobs 19–20 already required; uses existing `embeddings_linear_projection_reinit` and `embeddings_reinit` `optimized_params` modes.
 
+### Random reinit + low-dim projection ablation — Llama 1B, `embedding_low_dim` sweep, ~128k token batch (new — 8 GPU, 50k steps, seq_len=2048, global_batch≈128k tokens)
+
+**Motivation:** Repeat Jobs 21–24 with a halved global token batch size (~128k tokens instead of ~262k tokens) to evaluate the effect of batch size on recovery from random reinit. The `embedding_low_dim` sweep (128/256/512) and no-projection baseline are preserved.
+
+**Token budget calculation:**
+`total_batch_size` (sequences) × `max_sequence_length` ≈ 128 000 tokens.
+With `num_gpus=8`, `per_device_train_batch_size=4`, `gradient_accumulation_steps=2`:
+`4 × 8 × 2 = 64 sequences × 2048 tokens = 131 072 tokens ≈ 128k` ✓
+
+**Training config:**
+- `num_gpus`: 8, `instance_type`: `a100.8gpu`
+- `per_device_train_batch_size`: 4 (recommended for 1B)
+- `gradient_accumulation_steps`: 2 → `total_batch_size = 4 × 8 × 2 = 64` sequences ≈ 128k tokens
+- `max_sequence_length`: 2048
+- `max_steps`: 50 000, `warmup_steps`: 1 000
+- `save_steps`: 5 000 (10 checkpoints total)
+- `limit_dataset_items`: 0 (no limit)
+- `weight_decay`: 0.1 (Jobs 25–27); 0.01 default (Job 28)
+
+| # | Description | reinit | optimized_params | embedding_low_dim | num_gpus | instance_type | total_batch_size (seqs) | token_batch_size | grad_accum | per_device_bs | max_sequence_length | max_steps | warmup_steps | weight_decay |
+|---|-------------|--------|-----------------|-------------------|----------|---------------|-------------------------|------------------|------------|---------------|---------------------|-----------|--------------|--------------|
+| 25 | Llama 1B, random reinit + lin-proj, low_dim=128, 128k-tok | normal(0,1/√d) | embeddings_linear_projection_reinit | 128 | 8 | a100.8gpu | 64 | ~131 072 | 2 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 26 | Llama 1B, random reinit + lin-proj, low_dim=256, 128k-tok | normal(0,1/√d) | embeddings_linear_projection_reinit | 256 | 8 | a100.8gpu | 64 | ~131 072 | 2 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 27 | Llama 1B, random reinit + lin-proj, low_dim=512, 128k-tok | normal(0,1/√d) | embeddings_linear_projection_reinit | 512 | 8 | a100.8gpu | 64 | ~131 072 | 2 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 28 | Llama 1B, random reinit embeds only (no projection), 128k-tok | normal(0,1/√d) | embeddings_reinit | — | 8 | a100.8gpu | 64 | ~131 072 | 2 | 4 | 2048 | 50 000 | 1 000 | 0.01 |
+
+Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
+
+**Implemented in `scripts/jobs/run_training.py`** as `random_reinit_embeddings_low_dim_ablation_128k_experiments()`; output dirs under `artifacts/experiments_in_progress/random-reinit-embeddings-low-dim-ablation-128k/<model_slug>_<description_short>_<cmd_hash>`.
+
+**Key differences from Jobs 21–24 (~262k token batch):**
+- `gradient_accumulation_steps`: 4 → 2 (halves the global token batch size)
+- `total_batch_size`: 128 sequences (~262k tokens) → 64 sequences (~131k tokens)
+- `save_steps`: default 1000 → 5000 (10 evenly-spaced checkpoints over 50k steps)
+- All other hyperparameters identical (same model, same reinit strategy, same `embedding_low_dim` sweep)
+- No additional code changes required; uses existing `optimized_params` modes.
+
 ---
 
 ## Results
@@ -630,3 +667,4 @@ Random reinitialisation of the embedding table is **fatal** to model quality, re
 - 2025-02-19 Random reinit experiments added (Jobs 19–20): two new Llama 1B jobs on 8 GPUs (a100.8gpu), 10k steps, 1000 warmup steps, total_batch_size=128 (per_device=4, grad_accum=4, num_gpus=8). Job 19 reinitialises both embedding tables (normal std=1/√d_model) and uses kaiming-uniform init on the linear projection (wd=0.1). Job 20 reinitialises `embed_tokens` (normal std=1/√d_model) and trains embeddings only with no projection. New `optimized_params` modes: `embeddings_linear_projection_reinit` and `embeddings_reinit`. New function `random_reinit_embeddings_experiments()` added to `run_training.py`. Goal: isolate whether pretrained embedding initialisation is essential for stable training or whether the model can recover from random embedding reinit under each optimisation regime.
 - 2025-02-19 Results updated (v7): Random reinit evaluation complete (Jobs 19–20). Both random-reinit variants collapse severely: Job 19 (reinit + lin-proj): ARC 44.21, HellaSwag 24.02, MMLU 20.64, MMLU-Pro 5.11; Job 20 (reinit embed-only): ARC 42.72, HellaSwag 24.98, MMLU 14.21, MMLU-Pro 3.39 — worst MMLU/MMLU-Pro of all runs. Key verdict: pretrained embedding initialisation is essential; the frozen high-dim anchor in the working lin-proj architecture (Jobs 11–18) is the critical stabiliser. Random reinit discards this anchor and causes forgetting equivalent to or worse than kaiming-uniform linear init at early steps. Do not pursue random reinit variants without a fundamentally different training curriculum. Recommended next experiments: (1) seq-len 2048 apples-to-apples comparison for lin-proj vs. emb baseline; (2) separate LR group for projection params; (3) embedding_low_dim ablation.
 - 2025-02-19 Random reinit low-dim ablation added (Jobs 21–24): 4 new Llama 1B jobs on 8 GPUs (a100.8gpu), 50k steps, 1000 warmup steps, max_sequence_length=2048, total_batch_size=128 (per_device=4, grad_accum=4, num_gpus=8). Jobs 21–23 sweep embedding_low_dim ∈ {128, 256, 512} with random reinit of both nn.Embedding tables (normal std=1/√d_model) and kaiming-uniform init on the linear projection (wd=0.1). Job 24 is the no-projection reinit baseline at the same compute budget. New function `random_reinit_embeddings_low_dim_ablation_experiments()` added to `run_training.py`. Goal: determine whether 5× longer training (50k steps) and longer context (2048 tokens) enable recovery from random embedding reinit, and whether a larger bottleneck dimension (256/512) provides any advantage over the 128-dim used in Jobs 19–20.
+- 2025-02-19 Random reinit low-dim ablation at ~128k token batch added (Jobs 25–28): repeat Jobs 21–24 with halved global token batch size (~131k tokens = 64 sequences × 2048 tokens) to study batch-size sensitivity of random-reinit recovery. With num_gpus=8, per_device_train_batch_size=4, gradient_accumulation_steps=2. save_steps=5000 for 10 evenly-spaced checkpoints. New function `random_reinit_embeddings_low_dim_ablation_128k_experiments()` added to `run_training.py`. No additional code changes required.

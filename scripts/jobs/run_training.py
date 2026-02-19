@@ -443,6 +443,94 @@ def random_reinit_embeddings_low_dim_ablation_experiments() -> list[dict]:
     return configs
 
 
+def random_reinit_embeddings_low_dim_ablation_128k_experiments() -> list[dict]:
+    """Random reinit embeddings, low-dim ablation at ~128k token batch: Llama 1B, 8 GPU, 50k steps, seq_len=2048.
+
+    Same setup as random_reinit_embeddings_low_dim_ablation_experiments() but with a ~128k token
+    global batch size (64 sequences × 2048 tokens ≈ 131 072 tokens).
+
+    With num_gpus=8, per_device_train_batch_size=4:
+      gradient_accumulation_steps = 64 / (8 * 4) = 2 → total_batch_size = 4*8*2 = 64 sequences
+
+    10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
+
+    Jobs:
+      1–3: embeddings_linear_projection_reinit, embedding_low_dim ∈ {128, 256, 512}, wd=0.1.
+      4:   embeddings_reinit (no projection), wd=0.01 (default).
+    """
+    experiment_group = "random-reinit-embeddings-low-dim-ablation-128k"
+    experiment_slug = "random_reinit_low_dim_ablation_128k"
+    num_gpus = 8
+    instance_type = "a100.8gpu"
+    per_device_train_batch_size = 4   # recommended for 1B
+    gradient_accumulation_steps = 2   # total_batch_size = 4*8*2 = 64 sequences × 2048 = ~131k tokens
+    max_sequence_length = 2048
+    max_steps = 50000
+    warmup_steps = 1000
+    save_steps = 5000                 # 10 checkpoints over 50k steps
+    limit_dataset_items = 0           # no limit
+    model_checkpoint = BASELINE_MODELS[0]  # Llama 1B
+    model_slug = model_checkpoint.split("/")[-1]
+
+    variants = [
+        # (description_short, description, optimized_params, extra_args)
+        (
+            "ft_reinit_lp_emb_128",
+            "random reinit embeds + low-dim projection (dim=128, 128k-tok-batch)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 128", "--weight_decay 0.1"],
+        ),
+        (
+            "ft_reinit_lp_emb_256",
+            "random reinit embeds + low-dim projection (dim=256, 128k-tok-batch)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 256", "--weight_decay 0.1"],
+        ),
+        (
+            "ft_reinit_lp_emb_512",
+            "random reinit embeds + low-dim projection (dim=512, 128k-tok-batch)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 512", "--weight_decay 0.1"],
+        ),
+        (
+            "ft_reinit_emb",
+            "random reinit embeds only (no projection, 128k-tok-batch)",
+            "embeddings_reinit",
+            [],
+        ),
+    ]
+
+    configs = []
+    for description_short, description, optimized_params, extra_args in variants:
+        args_parts = [
+            f"--model_checkpoint {model_checkpoint}",
+            f"--limit_dataset_items {limit_dataset_items}",
+            f"--gradient_accumulation_steps {gradient_accumulation_steps}",
+            f"--per_device_train_batch_size {per_device_train_batch_size}",
+            f"--max_sequence_length {max_sequence_length}",
+            f"--max_steps {max_steps}",
+            f"--warmup_steps {warmup_steps}",
+            f"--save_steps {save_steps}",
+            f"--optimized_params {optimized_params}",
+        ] + extra_args
+        args_for_hash = " ".join(args_parts).strip()
+        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+        output_dir = os.path.join(
+            f"artifacts/experiments_in_progress/{experiment_group}",
+            f"{model_slug}_{description_short}_{cmd_hash}",
+        )
+        configs.append({
+            "args": args_for_hash,
+            "output_dir": output_dir,
+            "description": f"{description} ({model_slug})",
+            "cmd_hash": cmd_hash,
+            "instance_type": instance_type,
+            "experiment_slug": experiment_slug,
+            "num_gpus": num_gpus,
+        })
+    return configs
+
+
 def build_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch training jobs over a configurable grid.")
 
@@ -549,6 +637,7 @@ if __name__ == "__main__":
         *linear_projection_embeddings_init_ablation_scaled_experiments(),
         *random_reinit_embeddings_experiments(),
         *random_reinit_embeddings_low_dim_ablation_experiments(),
+        *random_reinit_embeddings_low_dim_ablation_128k_experiments(),
     ]
 
 
