@@ -2428,3 +2428,325 @@ class TestRunTrainingRandomReinitLowDimAblationExperimentConfigs:
         assert low_dim_seq_len > reinit_seq_len, (
             f"Jobs 21–24 seq_len ({low_dim_seq_len}) should exceed Jobs 19–20 seq_len ({reinit_seq_len})"
         )
+
+
+# ---------------------------------------------------------------------------
+# 128k token batch low-dim ablation experiment config tests
+# (random_reinit_embeddings_low_dim_ablation_128k_experiments — Jobs 25–28)
+# ---------------------------------------------------------------------------
+
+def _load_random_reinit_low_dim_ablation_128k_fn():
+    module = _load_run_training_module()
+    return module.random_reinit_embeddings_low_dim_ablation_128k_experiments
+
+
+class TestRunTrainingRandomReinitLowDimAblation128kExperimentConfigs:
+    """Tests for the random reinit low-dim ablation at ~128k token batch (Jobs 25–28).
+
+    Same as Jobs 21–24 but with halved global token batch size:
+      gradient_accumulation_steps = 2  (vs 4 in Jobs 21–24)
+      total_batch_size = 4 × 8 × 2 = 64 sequences × 2048 tokens ≈ 131 072 tokens
+
+    10 evenly-spaced checkpoints: save_steps = 5000.
+    """
+
+    def test_function_importable(self):
+        module = _load_run_training_module()
+        assert hasattr(module, "random_reinit_embeddings_low_dim_ablation_128k_experiments"), (
+            "random_reinit_embeddings_low_dim_ablation_128k_experiments not found in run_training module"
+        )
+
+    def test_returns_four_configs(self):
+        """Jobs 25–28: 3 linear_projection_reinit variants + 1 embeddings_reinit = 4 configs."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        assert len(configs) == 4, (
+            f"Expected 4 configs (low-dim ablation 128k), got {len(configs)}"
+        )
+
+    def test_config_keys_present(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        required_keys = {"args", "output_dir", "description", "cmd_hash", "instance_type", "experiment_slug"}
+        for i, cfg in enumerate(configs):
+            missing = required_keys - set(cfg.keys())
+            assert not missing, f"128k config {i} missing keys: {missing}"
+
+    def test_has_three_linear_projection_reinit_variants(self):
+        """Jobs 25–27: three configs with embeddings_linear_projection_reinit."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        lp_reinit = [c for c in configs if "embeddings_linear_projection_reinit" in c["args"]]
+        assert len(lp_reinit) == 3, (
+            f"Expected 3 embeddings_linear_projection_reinit configs, got {len(lp_reinit)}"
+        )
+
+    def test_has_embeddings_reinit_variant(self):
+        """Job 28: one config with embeddings_reinit (no projection)."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        reinit_only = [c for c in configs if "--optimized_params embeddings_reinit" in c["args"]]
+        assert len(reinit_only) == 1, (
+            f"Expected 1 embeddings_reinit config, got {len(reinit_only)}"
+        )
+
+    def test_low_dim_128_variant_present(self):
+        """Job 25: embedding_low_dim=128 variant must be present."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        match = [c for c in configs
+                 if "embeddings_linear_projection_reinit" in c["args"]
+                 and "--embedding_low_dim 128" in c["args"]]
+        assert len(match) == 1, f"Expected 1 config with low_dim=128, got {len(match)}"
+
+    def test_low_dim_256_variant_present(self):
+        """Job 26: embedding_low_dim=256 variant must be present."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        match = [c for c in configs
+                 if "embeddings_linear_projection_reinit" in c["args"]
+                 and "--embedding_low_dim 256" in c["args"]]
+        assert len(match) == 1, f"Expected 1 config with low_dim=256, got {len(match)}"
+
+    def test_low_dim_512_variant_present(self):
+        """Job 27: embedding_low_dim=512 variant must be present."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        match = [c for c in configs
+                 if "embeddings_linear_projection_reinit" in c["args"]
+                 and "--embedding_low_dim 512" in c["args"]]
+        assert len(match) == 1, f"Expected 1 config with low_dim=512, got {len(match)}"
+
+    def test_all_configs_use_1b_model(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "Llama-3.2-1B" in cfg["args"], (
+                f"Expected Llama-3.2-1B in args, got: {cfg['args']}"
+            )
+
+    def test_max_steps_50000(self):
+        """Jobs 25–28 run for 50k steps."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            steps = _extract_int(cfg["args"], "--max_steps", default=-1)
+            assert steps == 50000, f"Expected max_steps=50000, got {steps} (args: {cfg['args']})"
+
+    def test_warmup_steps_1000(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            warmup = _extract_int(cfg["args"], "--warmup_steps", default=-1)
+            assert warmup == 1000, f"Expected warmup_steps=1000, got {warmup} (args: {cfg['args']})"
+
+    def test_sequence_length_2048(self):
+        """max_sequence_length=2048 (same as Jobs 21–24)."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            seq_len = _extract_int(cfg["args"], "--max_sequence_length", default=-1)
+            assert seq_len == 2048, f"Expected max_sequence_length=2048, got {seq_len}"
+
+    def test_num_gpus_8(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg.get("num_gpus") == 8, (
+                f"Expected num_gpus=8, got {cfg.get('num_gpus')}"
+            )
+
+    def test_instance_type_8gpu(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg["instance_type"] == "a100.8gpu", (
+                f"Expected instance_type='a100.8gpu', got '{cfg['instance_type']}'"
+            )
+
+    def test_per_device_batch_size_4(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            per_device = _extract_int(cfg["args"], "--per_device_train_batch_size", default=-1)
+            assert per_device == 4, f"Expected per_device_train_batch_size=4, got {per_device}"
+
+    def test_gradient_accumulation_steps_2(self):
+        """KEY DIFFERENCE from Jobs 21–24: grad_accum=2 (not 4) to halve the token batch."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            grad_accum = _extract_int(cfg["args"], "--gradient_accumulation_steps", default=-1)
+            assert grad_accum == 2, (
+                f"Expected gradient_accumulation_steps=2, got {grad_accum} (args: {cfg['args']})"
+            )
+
+    def test_total_batch_size_64_sequences(self):
+        """per_device(4) * num_gpus(8) * grad_accum(2) = 64 sequences."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            args = cfg["args"]
+            per_device = _extract_int(args, "--per_device_train_batch_size", default=4)
+            grad_accum = _extract_int(args, "--gradient_accumulation_steps", default=2)
+            num_gpus = cfg.get("num_gpus", 8)
+            total_seqs = per_device * grad_accum * num_gpus
+            assert total_seqs == 64, (
+                f"Expected 64 sequences per batch, got {total_seqs} "
+                f"(per_device={per_device}, grad_accum={grad_accum}, num_gpus={num_gpus})"
+            )
+
+    def test_token_batch_approx_128k(self):
+        """64 sequences × 2048 tokens = 131 072 ≈ 128k tokens."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            args = cfg["args"]
+            per_device = _extract_int(args, "--per_device_train_batch_size", default=4)
+            grad_accum = _extract_int(args, "--gradient_accumulation_steps", default=2)
+            num_gpus = cfg.get("num_gpus", 8)
+            seq_len = _extract_int(args, "--max_sequence_length", default=2048)
+            total_seqs = per_device * grad_accum * num_gpus
+            token_batch = total_seqs * seq_len
+            assert token_batch == 131072, (
+                f"Expected token_batch=131072 (~128k), got {token_batch}"
+            )
+
+    def test_save_steps_5000(self):
+        """10 evenly-spaced checkpoints over 50k steps: save_steps=5000."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            save_steps = _extract_int(cfg["args"], "--save_steps", default=-1)
+            assert save_steps == 5000, (
+                f"Expected save_steps=5000, got {save_steps} (args: {cfg['args']})"
+            )
+
+    def test_no_dataset_limit(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            limit = _extract_int(cfg["args"], "--limit_dataset_items", default=-1)
+            assert limit == 0, f"Expected limit_dataset_items=0, got {limit} (args: {cfg['args']})"
+
+    def test_lp_reinit_variants_have_weight_decay_01(self):
+        """Jobs 25–27: embeddings_linear_projection_reinit must use weight_decay=0.1."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        lp_reinit = [c for c in configs if "embeddings_linear_projection_reinit" in c["args"]]
+        for cfg in lp_reinit:
+            assert "--weight_decay 0.1" in cfg["args"], (
+                f"Expected --weight_decay 0.1 in lp_reinit config: {cfg['args']}"
+            )
+
+    def test_reinit_only_variant_no_weight_decay_override(self):
+        """Job 28: embeddings_reinit should not specify --weight_decay 0.1 (uses default 0.01)."""
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        reinit_only = [c for c in configs if "--optimized_params embeddings_reinit" in c["args"]]
+        assert len(reinit_only) == 1
+        assert "--weight_decay 0.1" not in reinit_only[0]["args"], (
+            f"embeddings_reinit config should not specify wd=0.1: {reinit_only[0]['args']}"
+        )
+
+    def test_output_dirs_are_distinct(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        dirs = [c["output_dir"] for c in configs]
+        assert len(set(dirs)) == len(dirs), f"Duplicate output_dirs: {dirs}"
+
+    def test_output_dirs_under_128k_experiment_group(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "random-reinit-embeddings-low-dim-ablation-128k" in cfg["output_dir"], (
+                f"Expected 'random-reinit-embeddings-low-dim-ablation-128k' in output_dir: {cfg['output_dir']}"
+            )
+
+    def test_output_dirs_under_experiments_in_progress(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "experiments_in_progress" in cfg["output_dir"], (
+                f"Expected 'experiments_in_progress' in output_dir: {cfg['output_dir']}"
+            )
+
+    def test_output_dirs_non_overlapping_with_262k_group(self):
+        """Jobs 25–28 output dirs must not overlap with Jobs 21–24 (different grad_accum → different hashes)."""
+        fn_128k = _load_random_reinit_low_dim_ablation_128k_fn()
+        fn_262k = _load_random_reinit_low_dim_ablation_fn()
+        dirs_128k = {c["output_dir"] for c in fn_128k()}
+        dirs_262k = {c["output_dir"] for c in fn_262k()}
+        overlap = dirs_128k & dirs_262k
+        assert not overlap, f"128k and 262k experiment dirs overlap: {overlap}"
+
+    def test_cmd_hash_is_8_chars(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            assert len(cfg["cmd_hash"]) == 8, (
+                f"cmd_hash should be 8 chars, got '{cfg['cmd_hash']}'"
+            )
+
+    def test_cmd_hash_is_deterministic(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs1 = fn()
+        configs2 = fn()
+        for c1, c2 in zip(configs1, configs2):
+            assert c1["cmd_hash"] == c2["cmd_hash"], (
+                f"128k config hash not deterministic: {c1['cmd_hash']} vs {c2['cmd_hash']}"
+            )
+
+    def test_cmd_hashes_match_expected(self):
+        """Pin the expected hashes for Jobs 25–28 (confirmed from dry-run output)."""
+        expected_hashes = {
+            "b8fe464d",  # Job 25: low_dim=128
+            "1cf815cc",  # Job 26: low_dim=256
+            "60379301",  # Job 27: low_dim=512
+            "7f5a2fa6",  # Job 28: reinit only
+        }
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        actual_hashes = {c["cmd_hash"] for c in configs}
+        assert actual_hashes == expected_hashes, (
+            f"Expected cmd hashes {expected_hashes}, got {actual_hashes}. "
+            "If args changed, update the experiment plan and the expected hashes here."
+        )
+
+    def test_experiment_slug_contains_128k(self):
+        fn = _load_random_reinit_low_dim_ablation_128k_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "128k" in cfg["experiment_slug"].lower(), (
+                f"experiment_slug should reference 128k: {cfg['experiment_slug']}"
+            )
+
+    def test_128k_grad_accum_half_of_262k(self):
+        """gradient_accumulation_steps=2 in 128k jobs vs 4 in 262k jobs (half the global token batch)."""
+        fn_128k = _load_random_reinit_low_dim_ablation_128k_fn()
+        fn_262k = _load_random_reinit_low_dim_ablation_fn()
+        accum_128k = _extract_int(fn_128k()[0]["args"], "--gradient_accumulation_steps", default=-1)
+        accum_262k = _extract_int(fn_262k()[0]["args"], "--gradient_accumulation_steps", default=-1)
+        assert accum_128k == accum_262k // 2, (
+            f"128k grad_accum ({accum_128k}) should be half of 262k grad_accum ({accum_262k})"
+        )
+
+    def test_128k_and_262k_same_max_steps(self):
+        """Both groups run for 50k steps."""
+        fn_128k = _load_random_reinit_low_dim_ablation_128k_fn()
+        fn_262k = _load_random_reinit_low_dim_ablation_fn()
+        steps_128k = _extract_int(fn_128k()[0]["args"], "--max_steps", default=-1)
+        steps_262k = _extract_int(fn_262k()[0]["args"], "--max_steps", default=-1)
+        assert steps_128k == steps_262k == 50000, (
+            f"Both groups should have max_steps=50000, got 128k={steps_128k}, 262k={steps_262k}"
+        )
+
+    def test_128k_and_262k_same_seq_len(self):
+        """Both groups use max_sequence_length=2048."""
+        fn_128k = _load_random_reinit_low_dim_ablation_128k_fn()
+        fn_262k = _load_random_reinit_low_dim_ablation_fn()
+        seq_128k = _extract_int(fn_128k()[0]["args"], "--max_sequence_length", default=-1)
+        seq_262k = _extract_int(fn_262k()[0]["args"], "--max_sequence_length", default=-1)
+        assert seq_128k == seq_262k == 2048, (
+            f"Both groups should have max_sequence_length=2048, got 128k={seq_128k}, 262k={seq_262k}"
+        )
