@@ -219,6 +219,51 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 - `linear` projection uses **kaiming-uniform** init (not near-zero), combined with the reinitialised embeddings
 - Job 20 uses plain embedding-only optimisation with reinit (no projection path)
 
+### Random reinit + low-dim projection ablation — Llama 1B, `embedding_low_dim` sweep (new — 8 GPU, 50k steps, seq_len=2048)
+
+**Motivation:** Jobs 19–20 demonstrated that random reinitialisation of the embedding table is fatal at 10k steps / seq_len=512. This group extends the random-reinit regime to a longer training budget (50k steps) and longer context (2048 tokens) to test whether the model can eventually recover from random embedding init given substantially more compute. Additionally, it ablates `embedding_low_dim` (128 / 256 / 512) to determine whether a larger bottleneck dimension helps recovery under the low-dim projection path. Job 24 serves as the no-projection reinit baseline under the same compute budget.
+
+**Weight initialisation details:**
+
+- **Jobs 21–23 — Random reinit + low-dim projection, `embedding_low_dim` ablation:**
+  - `nn.Embedding` (`low_dim_embed` and `high_dim_embed`): reinitialise with `normal(mean=0, std=1/√d_model)` where `d_model = hidden_size = 2048` for Llama 1B → `std ≈ 0.022`.
+  - `linear` projection: random kaiming-uniform init (PyTorch default), `weight_decay = 0.1`.
+  - Trainable: `low_dim_embed`, `linear`; `high_dim_embed` frozen.
+  - `optimized_params`: `embeddings_linear_projection_reinit`.
+  - `embedding_low_dim`: 128 (Job 21), 256 (Job 22), 512 (Job 23).
+
+- **Job 24 — Random reinit embeddings only (no projection):**
+  - `nn.Embedding` (`embed_tokens`): reinitialise with `normal(mean=0, std=1/√d_model)`.
+  - No low-dim projection; trainable: `embed_tokens` only.
+  - `optimized_params`: `embeddings_reinit`.
+
+**Training config:**
+- `num_gpus`: 8, `instance_type`: `a100.8gpu`
+- `per_device_train_batch_size`: 4 (recommended for 1B)
+- `gradient_accumulation_steps`: 4 → `total_batch_size = 4 × 8 × 4 = 128` sequences
+- `max_sequence_length`: **2048** (upgraded from 512 in Jobs 19–20)
+- `max_steps`: **50 000**, `warmup_steps`: 1 000
+- `limit_dataset_items`: 0 (no limit)
+- `weight_decay`: 0.1 (Jobs 21–23); 0.01 default (Job 24)
+
+| # | Description | reinit | optimized_params | embedding_low_dim | num_gpus | instance_type | total_batch_size | grad_accum | per_device_bs | max_sequence_length | max_steps | warmup_steps | weight_decay | model_slug |
+|---|-------------|--------|-----------------|-------------------|----------|---------------|------------------|------------|---------------|---------------------|-----------|--------------|--------------|------------|
+| 21 | Llama 1B, random reinit + lin-proj, low_dim=128 | normal(0,1/√d) | embeddings_linear_projection_reinit | 128 | 8 | a100.8gpu | 128 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 | Llama-3.2-1B_ft_reinit_lp_emb_128_f2996e83 |
+| 22 | Llama 1B, random reinit + lin-proj, low_dim=256 | normal(0,1/√d) | embeddings_linear_projection_reinit | 256 | 8 | a100.8gpu | 128 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 | Llama-3.2-1B_ft_reinit_lp_emb_256_490a41c8 |
+| 23 | Llama 1B, random reinit + lin-proj, low_dim=512 | normal(0,1/√d) | embeddings_linear_projection_reinit | 512 | 8 | a100.8gpu | 128 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 | Llama-3.2-1B_ft_reinit_lp_emb_512_1619a574 |
+| 24 | Llama 1B, random reinit embeds only (no projection) | normal(0,1/√d) | embeddings_reinit | — | 8 | a100.8gpu | 128 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.01 | Llama-3.2-1B_ft_reinit_emb_e67d1b8a |
+
+Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
+
+**Implemented in `scripts/jobs/run_training.py`** as `random_reinit_embeddings_low_dim_ablation_experiments()`; output dirs under `artifacts/experiments_in_progress/random-reinit-embeddings-low-dim-ablation/<model_slug>_<description_short>_<cmd_hash>`.
+
+**Key differences from random reinit jobs (Jobs 19–20):**
+- `max_steps`: 10 000 → 50 000 (5× longer training budget)
+- `max_sequence_length`: 512 → 2048 (longer context, ~4× more tokens per sequence)
+- `embedding_low_dim`: fixed 128 → ablation over {128, 256, 512} (Jobs 21–23)
+- Job 24 mirrors Job 20 at the new compute scale (no projection, reinit only)
+- No code changes beyond what Jobs 19–20 already required; uses existing `embeddings_linear_projection_reinit` and `embeddings_reinit` `optimized_params` modes.
+
 ---
 
 ## Results
@@ -289,6 +334,16 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 | random-reinit-embeddings | Llama-3.2-1B_ft_reinit_lp_emb_8c0bf1f7 | normal(0,1/√d) | embeddings_linear_projection_reinit | 44.21 | 24.02     | 20.64 | 5.11     |
 | random-reinit-embeddings | Llama-3.2-1B_ft_reinit_emb_bcc573e0    | normal(0,1/√d) | embeddings_reinit                   | 42.72 | 24.98     | 14.21 | 3.39     |
 | original_models          | Llama-3.2-1B                           | —              | —                                   | 48.78 | 30.13     | 40.80 | 9.49     |
+
+### Random reinit + low-dim ablation results — Llama 1B (Jobs 21–24)
+
+| experiment                                  | model                                          | reinit         | optimized_params                    | low_dim | arc | hellaswag | mmlu | mmlu_pro |
+|---------------------------------------------|------------------------------------------------|----------------|-------------------------------------|---------|-----|-----------|------|----------|
+| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_lp_emb_128_f2996e83    | normal(0,1/√d) | embeddings_linear_projection_reinit | 128     | —   | —         | —    | —        |
+| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_lp_emb_256_490a41c8    | normal(0,1/√d) | embeddings_linear_projection_reinit | 256     | —   | —         | —    | —        |
+| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_lp_emb_512_1619a574    | normal(0,1/√d) | embeddings_linear_projection_reinit | 512     | —   | —         | —    | —        |
+| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_emb_e67d1b8a           | normal(0,1/√d) | embeddings_reinit                   | —       | —   | —         | —    | —        |
+| original_models                             | Llama-3.2-1B                                  | —              | —                                   | —       | 48.78 | 30.13   | 40.80 | 9.49    |
 
 <!-- END GENERATED TABLES -->
 
@@ -574,3 +629,4 @@ Random reinitialisation of the embedding table is **fatal** to model quality, re
 - 2025-02-19 Results updated (v6): Scaled init-ablation evaluation complete (Jobs 11–18). All 8 models are healthy — zero-init stability confirmed at 10k steps for both 1B and 3B. Key findings: (1) 1B lin-proj matches scaled embedding baseline on ARC (49.54–50.73 vs. 50.45) and surpasses it on MMLU (38.73–39.94 vs. 37.46); (2) 3B lin-proj exceeds original 3B on HellaSwag (up to 45.91 vs. 44.40, +1.51) and matches it on ARC; (3) normal_1e-5 shows ~1 pt MMLU edge over zeros at 1B scale; (4) wd=0.1 effects are mixed at scale — helps ARC but hurts MMLU for 1B, helps HellaSwag/MMLU-Pro for 3B; (5) anomaly: 3B zeros+wd=0.01 (Job 16) HellaSwag=43.68 vs. 45.04–45.91 for other 3B variants — warrants re-run. Architecture hypothesis fully validated at scale: near-zero init makes linear-projection embeddings competitive with or superior to plain embedding fine-tuning across both model sizes.
 - 2025-02-19 Random reinit experiments added (Jobs 19–20): two new Llama 1B jobs on 8 GPUs (a100.8gpu), 10k steps, 1000 warmup steps, total_batch_size=128 (per_device=4, grad_accum=4, num_gpus=8). Job 19 reinitialises both embedding tables (normal std=1/√d_model) and uses kaiming-uniform init on the linear projection (wd=0.1). Job 20 reinitialises `embed_tokens` (normal std=1/√d_model) and trains embeddings only with no projection. New `optimized_params` modes: `embeddings_linear_projection_reinit` and `embeddings_reinit`. New function `random_reinit_embeddings_experiments()` added to `run_training.py`. Goal: isolate whether pretrained embedding initialisation is essential for stable training or whether the model can recover from random embedding reinit under each optimisation regime.
 - 2025-02-19 Results updated (v7): Random reinit evaluation complete (Jobs 19–20). Both random-reinit variants collapse severely: Job 19 (reinit + lin-proj): ARC 44.21, HellaSwag 24.02, MMLU 20.64, MMLU-Pro 5.11; Job 20 (reinit embed-only): ARC 42.72, HellaSwag 24.98, MMLU 14.21, MMLU-Pro 3.39 — worst MMLU/MMLU-Pro of all runs. Key verdict: pretrained embedding initialisation is essential; the frozen high-dim anchor in the working lin-proj architecture (Jobs 11–18) is the critical stabiliser. Random reinit discards this anchor and causes forgetting equivalent to or worse than kaiming-uniform linear init at early steps. Do not pursue random reinit variants without a fundamentally different training curriculum. Recommended next experiments: (1) seq-len 2048 apples-to-apples comparison for lin-proj vs. emb baseline; (2) separate LR group for projection params; (3) embedding_low_dim ablation.
+- 2025-02-19 Random reinit low-dim ablation added (Jobs 21–24): 4 new Llama 1B jobs on 8 GPUs (a100.8gpu), 50k steps, 1000 warmup steps, max_sequence_length=2048, total_batch_size=128 (per_device=4, grad_accum=4, num_gpus=8). Jobs 21–23 sweep embedding_low_dim ∈ {128, 256, 512} with random reinit of both nn.Embedding tables (normal std=1/√d_model) and kaiming-uniform init on the linear projection (wd=0.1). Job 24 is the no-projection reinit baseline at the same compute budget. New function `random_reinit_embeddings_low_dim_ablation_experiments()` added to `run_training.py`. Goal: determine whether 5× longer training (50k steps) and longer context (2048 tokens) enable recovery from random embedding reinit, and whether a larger bottleneck dimension (256/512) provides any advantage over the 128-dim used in Jobs 19–20.
