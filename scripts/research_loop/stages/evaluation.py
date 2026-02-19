@@ -109,6 +109,6 @@ class EvaluationStage(PipelineStage):
             status=StageStatus.SUCCESS,
             message=f"{len(succeeded)} evaluation job(s) completed successfully",
             succeeded_jobs=succeeded,
-            output=full_output,
+            output="", # full_output,
             launched_jobs=launched_jobs,
         )
