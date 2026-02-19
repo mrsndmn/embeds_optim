@@ -7,6 +7,7 @@ Install: apt-get install pandoc wkhtmltopdf  (or equivalent); pip install Pillow
 """
 
 import argparse
+import os
 import subprocess
 import sys
 import tempfile
@@ -14,18 +15,35 @@ from pathlib import Path
 
 from PIL import Image
 
+_WKHTMLTOIMAGE_LOCAL = Path.home() / ".local/wkhtmltox/usr/local/bin/wkhtmltoimage"
+_INSTALL_SCRIPT = Path(__file__).parents[2] / "scripts/run_once/install_wkhtmltox_local.sh"
+
+
+def _resolve_wkhtmltoimage() -> str:
+    """Return path to wkhtmltoimage, preferring the locally installed version.
+
+    Raises RuntimeError with installation instructions if not found.
+    """
+    if _WKHTMLTOIMAGE_LOCAL.exists():
+        return str(_WKHTMLTOIMAGE_LOCAL)
+    raise RuntimeError(
+        f"wkhtmltoimage not found at {_WKHTMLTOIMAGE_LOCAL}.\n"
+        f"Run the installation script first:\n\n"
+        f"    bash {_INSTALL_SCRIPT}\n"
+    )
+
 
 TABLE = """
 | experiment                              | model                                                | arc   | hellaswag | mmlu  | mmlu_pro |
 |-----------------------------------------|------------------------------------------------------|------:|----------:|------:|---------:|
-| linear-projection-embeddings-poc        | Llama-3.2-1B_ft_emb_a16e753d                         | 49.17 |     30.23 | 40.32 |     9.72 |
-| linear-projection-embeddings-poc        | Llama-3.2-1B_ft_linear_projection_emb_905f1f90       | 23.56 |      0.07 |  0.00 |     0.07 |
-| linear-projection-embeddings-scaled     | Llama-3.2-1B_ft_emb_79810702                         | 50.45 |     29.09 | 37.46 |    10.09 |
-| linear-projection-embeddings-scaled     | Llama-3.2-1B_ft_linear_projection_emb_b72c6372       | 44.87 |     22.55 | 26.41 |     7.13 |
-| linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_emb_5ce12b88                         | 60.69 |     42.83 | 54.09 |    11.95 |
-| linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_linear_projection_emb_5f25cc92       | 36.48 |      4.75 |  0.00 |     4.45 |
-| original_models                         | Llama-3.2-1B                                         | 48.78 |     30.13 | 40.80 |     9.49 |
-| original_models                         | Llama-3.2-3B                                         | 58.77 |     44.40 | 56.96 |    11.80 |
+| ✅ linear-projection-embeddings-poc        | Llama-3.2-1B_ft_emb_a16e753d                         | 49.17 |     30.23 | 40.32 |     9.72 |
+| ✅ linear-projection-embeddings-poc        | Llama-3.2-1B_ft_linear_projection_emb_905f1f90       | 23.56 |      0.07 |  0.00 |     0.07 |
+| ✅ linear-projection-embeddings-scaled     | Llama-3.2-1B_ft_emb_79810702                         | 50.45 |     29.09 | 37.46 |    10.09 |
+| ✅ linear-projection-embeddings-scaled     | Llama-3.2-1B_ft_linear_projection_emb_b72c6372       | 44.87 |     22.55 | 26.41 |     7.13 |
+| ✅ linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_emb_5ce12b88                         | 60.69 |     42.83 | 54.09 |    11.95 |
+| ✅ linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_linear_projection_emb_5f25cc92       | 36.48 |      4.75 |  0.00 |     4.45 |
+| ✅ original_models                         | Llama-3.2-1B                                         | 48.78 |     30.13 | 40.8
+| ✅ original_models                         | Llama-3.2-3B                                         | 58.77 |     44.40 | 56.96 |    11.80 |
 """
 
 
@@ -58,12 +76,25 @@ _STYLE_BLOCK = """
   tbody tr:nth-child(even) { background: #f1f5f9; }
   tbody tr:hover { background: #e2e8f0; }
   td.best { background: #bbf7d0; font-weight: 600; }
+  img.emoji {
+    height: 2em !important;
+    width: 2em !important;
+    vertical-align: -0.25em;
+    margin: 0 0.1em;
+  }
 </style>
+"""
+
+_TWEMOJI_SCRIPT = """
+<script src="https://twemoji.maxcdn.com/v/latest/twemoji.min.js" crossorigin="anonymous"></script>
 """
 
 _SCRIPT_BLOCK = """
 <script>
 (function() {
+  if (typeof twemoji !== 'undefined') {
+    twemoji.parse(document.body, { folder: '72x72', ext: '.png', className: 'emoji' });
+  }
   var table = document.querySelector('table');
   if (!table || !table.tBodies.length) return;
   var rows = table.tBodies[0].rows;
@@ -205,12 +236,14 @@ def md_table_to_png(
             if "</head>" in html_content:
                 html_content = html_content.replace("</head>", _STYLE_BLOCK + "</head>")
             if "</body>" in html_content:
-                html_content = html_content.replace("</body>", _SCRIPT_BLOCK + "</body>")
+                html_content = html_content.replace(
+                    "</body>", _TWEMOJI_SCRIPT + _SCRIPT_BLOCK + "</body>"
+                )
             html_path.write_text(html_content, encoding="utf-8")
 
             result = subprocess.run(
                 [
-                    "wkhtmltoimage",
+                    _resolve_wkhtmltoimage(),
                     "--width", str(width),
                     "--enable-local-file-access",
                     "--quiet",
