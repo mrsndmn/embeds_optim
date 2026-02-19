@@ -2084,3 +2084,44 @@ class TestRandomReinitCodePath:
         assert "embeddings_linear_projection_reinit" in AVAILABLE_OPTIMIZED_PARAMS, (
             "'embeddings_linear_projection_reinit' missing from AVAILABLE_OPTIMIZED_PARAMS"
         )
+
+    def test_lm_head_not_corrupted_by_high_dim_embed_reinit(self):
+        """lm_head.weight must be untied (cloned) BEFORE high_dim_embed is reinitialised.
+
+        Regression test for a bug where _untie_lm_head_embeds was called after
+        nn.init.normal_(composite.high_dim_embed.weight, ...), which silently
+        corrupted lm_head.weight because it shared the same tensor storage at that point.
+        """
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding, MyLlamaForCausalLM
+
+        cfg = _make_small_config(use_linear_projection=False)
+        model = MyLlamaForCausalLM(cfg)
+        hidden_size = cfg.hidden_size
+        std = hidden_size ** -0.5
+
+        # Capture lm_head weights before any reinit
+        lm_head_before = model.lm_head.weight.detach().clone()
+
+        # Simulate the correct build_model_tokenizer order:
+        # 1. Build composite
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=cfg.vocab_size,
+            embedding_low_dim=16,
+            hidden_size=hidden_size,
+            padding_idx=0,
+        )
+        # 2. Assign + untie BEFORE reinit (the correct order after the bug fix)
+        model.model.embed_tokens = composite
+        model.lm_head.weight = nn.Parameter(model.lm_head.weight.detach().clone())
+
+        # 3. Reinit embedding tables
+        nn.init.normal_(composite.high_dim_embed.weight, mean=0.0, std=std)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=std)
+
+        # lm_head.weight should still match the pre-reinit snapshot
+        assert torch.allclose(model.lm_head.weight, lm_head_before), (
+            "lm_head.weight was corrupted by reinit of high_dim_embed. "
+            "_untie_lm_head_embeds must be called BEFORE nn.init.normal_ on high_dim_embed."
+        )

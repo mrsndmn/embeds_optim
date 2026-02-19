@@ -153,6 +153,13 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             padding_idx=config.pad_token_id,
         )
 
+        # Untie lm_head BEFORE reinitialising high_dim_embed, because high_dim_embed
+        # still shares the same weight tensor as lm_head at this point (tied weights).
+        # Cloning first ensures lm_head keeps its pretrained weights while
+        # high_dim_embed is overwritten with random normal values.
+        model.model.embed_tokens = composite
+        _untie_lm_head_embeds(model, config)
+
         # Reinitialise both embedding tables with normal(mean=0, std=1/sqrt(hidden_size))
         hidden_size = config.hidden_size
         std = hidden_size ** -0.5
@@ -160,9 +167,6 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=std)
         print(f"[build_model] embeddings_linear_projection_reinit: reinitialised high_dim_embed and low_dim_embed with normal(0, {std:.6f})")
         print(f"[build_model] embeddings_linear_projection_reinit: linear projection uses default kaiming-uniform init")
-
-        model.model.embed_tokens = composite
-        _untie_lm_head_embeds(model, config)
 
         freeze_model(model)
         for p in composite.low_dim_embed.parameters():
