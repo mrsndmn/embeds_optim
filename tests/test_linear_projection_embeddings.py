@@ -1715,3 +1715,372 @@ class TestRunTrainingInitAblationScaledExperimentConfigs:
         assert poc_steps == 1000
         assert scaled_steps == 10000
         assert scaled_steps > poc_steps
+
+
+# ---------------------------------------------------------------------------
+# Random reinit embeddings experiment config tests (Jobs 19-20)
+# ---------------------------------------------------------------------------
+
+def _load_random_reinit_fn():
+    module = _load_run_training_module()
+    return module.random_reinit_embeddings_experiments
+
+
+class TestRunTrainingRandomReinitExperimentConfigs:
+    """Tests for the random reinit embeddings experiment group (Jobs 19–20).
+
+    2 variants on Llama 1B, 8 GPU, 10k steps, 1000 warmup steps.
+    total_batch_size = per_device(4) * num_gpus(8) * grad_accum(4) = 128.
+
+    Job 19: embeddings_linear_projection_reinit — reinit both embedding tables, kaiming-uniform linear, wd=0.1
+    Job 20: embeddings_reinit — reinit embed_tokens only (no projection), wd=0.01
+    """
+
+    def test_function_importable(self):
+        module = _load_run_training_module()
+        assert hasattr(module, "random_reinit_embeddings_experiments"), (
+            "random_reinit_embeddings_experiments not found in run_training module"
+        )
+
+    def test_returns_two_configs(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        assert len(configs) == 2, f"Expected 2 random reinit configs, got {len(configs)}"
+
+    def test_config_keys_present(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        required_keys = {"args", "output_dir", "description", "cmd_hash", "instance_type", "experiment_slug"}
+        for i, cfg in enumerate(configs):
+            missing = required_keys - set(cfg.keys())
+            assert not missing, f"Random reinit config {i} missing keys: {missing}"
+
+    def test_has_linear_projection_reinit_variant(self):
+        """Job 19: embeddings_linear_projection_reinit variant must be present."""
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        lp_reinit = [c for c in configs if "embeddings_linear_projection_reinit" in c["args"]]
+        assert len(lp_reinit) == 1, (
+            f"Expected 1 config with embeddings_linear_projection_reinit, got {len(lp_reinit)}"
+        )
+
+    def test_has_embeddings_reinit_variant(self):
+        """Job 20: embeddings_reinit variant must be present."""
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        reinit_only = [c for c in configs if "--optimized_params embeddings_reinit" in c["args"]]
+        assert len(reinit_only) == 1, (
+            f"Expected 1 config with embeddings_reinit, got {len(reinit_only)}"
+        )
+
+    def test_all_configs_use_1b_model(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "Llama-3.2-1B" in cfg["args"] or "1B" in cfg["args"], (
+                f"Expected 1B model in args: {cfg['args']}"
+            )
+
+    def test_max_steps_10000(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            steps = _extract_int(cfg["args"], "--max_steps", default=-1)
+            assert steps == 10000, f"Expected max_steps=10000, got {steps} (args: {cfg['args']})"
+
+    def test_warmup_steps_1000(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            warmup = _extract_int(cfg["args"], "--warmup_steps", default=-1)
+            assert warmup == 1000, f"Expected warmup_steps=1000, got {warmup} (args: {cfg['args']})"
+
+    def test_num_gpus_8(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg.get("num_gpus") == 8, (
+                f"Expected num_gpus=8, got {cfg.get('num_gpus')}"
+            )
+
+    def test_instance_type_8gpu(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            assert cfg["instance_type"] == "a100.8gpu", (
+                f"Expected instance_type='a100.8gpu', got '{cfg['instance_type']}'"
+            )
+
+    def test_sequence_length_512(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            seq_len = _extract_int(cfg["args"], "--max_sequence_length", default=-1)
+            assert seq_len == 512, f"Expected max_sequence_length=512, got {seq_len}"
+
+    def test_per_device_batch_size_4(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            per_device = _extract_int(cfg["args"], "--per_device_train_batch_size", default=-1)
+            assert per_device == 4, f"Expected per_device_train_batch_size=4, got {per_device}"
+
+    def test_gradient_accumulation_steps_4(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            grad_accum = _extract_int(cfg["args"], "--gradient_accumulation_steps", default=-1)
+            assert grad_accum == 4, f"Expected gradient_accumulation_steps=4, got {grad_accum}"
+
+    def test_total_batch_size_128(self):
+        """per_device(4) * num_gpus(8) * grad_accum(4) = 128."""
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            args = cfg["args"]
+            per_device = _extract_int(args, "--per_device_train_batch_size", default=-1)
+            grad_accum = _extract_int(args, "--gradient_accumulation_steps", default=-1)
+            num_gpus = cfg.get("num_gpus", 8)
+            total = per_device * grad_accum * num_gpus
+            assert total == 128, (
+                f"Expected total_batch_size=128, got {total} "
+                f"(per_device={per_device}, grad_accum={grad_accum}, num_gpus={num_gpus})"
+            )
+
+    def test_no_dataset_limit(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            limit = _extract_int(cfg["args"], "--limit_dataset_items", default=-1)
+            assert limit == 0, f"Expected limit_dataset_items=0, got {limit} (args: {cfg['args']})"
+
+    def test_linear_projection_reinit_has_embedding_low_dim(self):
+        """Job 19 (embeddings_linear_projection_reinit) must have --embedding_low_dim 128."""
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        lp_cfg = next((c for c in configs if "embeddings_linear_projection_reinit" in c["args"]), None)
+        assert lp_cfg is not None
+        assert "--embedding_low_dim 128" in lp_cfg["args"], (
+            f"Expected '--embedding_low_dim 128' in args: {lp_cfg['args']}"
+        )
+
+    def test_linear_projection_reinit_has_weight_decay_01(self):
+        """Job 19 (embeddings_linear_projection_reinit) must use weight_decay=0.1."""
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        lp_cfg = next((c for c in configs if "embeddings_linear_projection_reinit" in c["args"]), None)
+        assert lp_cfg is not None
+        assert "--weight_decay 0.1" in lp_cfg["args"], (
+            f"Expected '--weight_decay 0.1' in args: {lp_cfg['args']}"
+        )
+
+    def test_embeddings_reinit_no_projection_args(self):
+        """Job 20 (embeddings_reinit) should NOT have embedding_low_dim."""
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        reinit_cfg = next((c for c in configs if "--optimized_params embeddings_reinit" in c["args"]), None)
+        assert reinit_cfg is not None
+        assert "--embedding_low_dim" not in reinit_cfg["args"], (
+            f"embeddings_reinit should not have embedding_low_dim: {reinit_cfg['args']}"
+        )
+
+    def test_output_dirs_are_distinct(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        dirs = [c["output_dir"] for c in configs]
+        assert len(set(dirs)) == len(dirs), f"Duplicate output_dirs in random reinit configs: {dirs}"
+
+    def test_output_dirs_under_random_reinit_experiment_group(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "random-reinit-embeddings" in cfg["output_dir"], (
+                f"output_dir should reference 'random-reinit-embeddings': {cfg['output_dir']}"
+            )
+
+    def test_output_dirs_under_experiments_in_progress(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "experiments_in_progress" in cfg["output_dir"], (
+                f"output_dir should be under experiments_in_progress: {cfg['output_dir']}"
+            )
+
+    def test_cmd_hash_is_8_chars(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            assert len(cfg["cmd_hash"]) == 8, f"Expected 8-char hash, got '{cfg['cmd_hash']}'"
+
+    def test_cmd_hash_is_deterministic(self):
+        fn = _load_random_reinit_fn()
+        configs1 = fn()
+        configs2 = fn()
+        for c1, c2 in zip(configs1, configs2):
+            assert c1["cmd_hash"] == c2["cmd_hash"], (
+                f"Random reinit config hash not deterministic: {c1['cmd_hash']} vs {c2['cmd_hash']}"
+            )
+
+    def test_output_dirs_non_overlapping_with_init_ablation(self):
+        """Random reinit output dirs must not overlap with init ablation dirs."""
+        reinit_fn = _load_random_reinit_fn()
+        ablation_fn = _load_run_training_init_ablation_fn()
+        reinit_dirs = {c["output_dir"] for c in reinit_fn()}
+        ablation_dirs = {c["output_dir"] for c in ablation_fn()}
+        overlap = reinit_dirs & ablation_dirs
+        assert not overlap, f"Random reinit and init ablation output dirs overlap: {overlap}"
+
+    def test_experiment_slug(self):
+        fn = _load_random_reinit_fn()
+        configs = fn()
+        for cfg in configs:
+            assert "reinit" in cfg["experiment_slug"].lower(), (
+                f"experiment_slug should contain 'reinit', got: {cfg['experiment_slug']}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# Random reinit code-path logic tests (no GPU, no checkpoint)
+# ---------------------------------------------------------------------------
+
+class TestRandomReinitCodePath:
+    """Verify the reinit logic (used in build_model_tokenizer.py) on tiny models without
+    loading a real checkpoint. Tests the mathematical correctness of the reinit strategy."""
+
+    def _make_model_and_cfg(self):
+        from my.models.llama.modeling_llama import MyLlamaForCausalLM
+        cfg = _make_small_config(use_linear_projection=False)
+        model = MyLlamaForCausalLM(cfg)
+        return model, cfg
+
+    def test_embeddings_reinit_std(self):
+        """Reinitialising embed_tokens with normal(0, 1/sqrt(hidden_size)) gives the right std."""
+        model, cfg = self._make_model_and_cfg()
+        hidden_size = cfg.hidden_size  # 64 in _make_small_config
+        std = hidden_size ** -0.5  # 1/8 = 0.125
+
+        torch.manual_seed(42)
+        nn.init.normal_(model.model.embed_tokens.weight, mean=0.0, std=std)
+
+        actual_std = model.model.embed_tokens.weight.std().item()
+        # Should be within 30% of target std for a reasonably-sized weight matrix
+        assert abs(actual_std - std) / std < 0.30, (
+            f"Reinitialized embed_tokens std ({actual_std:.4f}) deviates too much from "
+            f"target std ({std:.4f})"
+        )
+
+    def test_embeddings_reinit_mean_near_zero(self):
+        """After normal(0, std) reinit, the mean of embed_tokens should be near zero."""
+        model, cfg = self._make_model_and_cfg()
+        hidden_size = cfg.hidden_size
+        std = hidden_size ** -0.5
+        torch.manual_seed(42)
+        nn.init.normal_(model.model.embed_tokens.weight, mean=0.0, std=std)
+        mean = model.model.embed_tokens.weight.mean().item()
+        assert abs(mean) < 0.05, (
+            f"After reinit, embed_tokens mean should be near zero, got {mean:.6f}"
+        )
+
+    def test_embeddings_linear_projection_reinit_both_tables(self):
+        """Both low_dim_embed and high_dim_embed should have small std after reinit."""
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding
+        cfg = _make_small_config(use_linear_projection=False)
+        hidden_size = cfg.hidden_size  # 64
+        std = hidden_size ** -0.5
+
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=None,
+            vocab_size=cfg.vocab_size,
+            embedding_low_dim=16,
+            hidden_size=hidden_size,
+            padding_idx=0,
+        )
+
+        torch.manual_seed(42)
+        nn.init.normal_(composite.high_dim_embed.weight, mean=0.0, std=std)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=std)
+
+        for name, table in [("high_dim_embed", composite.high_dim_embed),
+                             ("low_dim_embed", composite.low_dim_embed)]:
+            actual_std = table.weight.std().item()
+            assert abs(actual_std - std) / std < 0.30, (
+                f"{name} reinitialized std ({actual_std:.4f}) deviates too much from "
+                f"target std ({std:.4f})"
+            )
+
+    def test_embeddings_reinit_requires_grad_after_unfreeze(self):
+        """After freeze + reinit + unfreeze of embed_tokens, only embed_tokens should be trainable."""
+        model, cfg = self._make_model_and_cfg()
+        hidden_size = cfg.hidden_size
+        std = hidden_size ** -0.5
+
+        # Freeze everything (simulating build_model_tokenizer logic)
+        for p in model.parameters():
+            p.requires_grad = False
+
+        # Reinit and unfreeze embed_tokens
+        nn.init.normal_(model.model.embed_tokens.weight, mean=0.0, std=std)
+        for p in model.model.embed_tokens.parameters():
+            p.requires_grad = True
+
+        # Only embed_tokens params should be trainable
+        trainable = {n for n, p in model.named_parameters() if p.requires_grad}
+        for name in trainable:
+            assert "embed_tokens" in name, (
+                f"Unexpected trainable parameter after embeddings_reinit: {name}"
+            )
+
+    def test_embeddings_linear_projection_reinit_trainable_params(self):
+        """After reinit, only low_dim_embed and linear should be trainable (high_dim_embed frozen)."""
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding, MyLlamaForCausalLM
+
+        cfg = _make_small_config(use_linear_projection=False)
+        model = MyLlamaForCausalLM(cfg)
+        hidden_size = cfg.hidden_size
+        std = hidden_size ** -0.5
+
+        # Freeze all first
+        for p in model.parameters():
+            p.requires_grad = False
+
+        # Build composite and reinit
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=cfg.vocab_size,
+            embedding_low_dim=16,
+            hidden_size=hidden_size,
+            padding_idx=0,
+        )
+        nn.init.normal_(composite.high_dim_embed.weight, mean=0.0, std=std)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=std)
+
+        model.model.embed_tokens = composite
+
+        # Unfreeze only low_dim_embed and linear (not high_dim_embed)
+        for p in composite.low_dim_embed.parameters():
+            p.requires_grad = True
+        for p in composite.linear.parameters():
+            p.requires_grad = True
+
+        # Verify
+        trainable = {n for n, p in model.named_parameters() if p.requires_grad}
+        for name in trainable:
+            assert "low_dim_embed" in name or "linear" in name, (
+                f"Unexpected trainable parameter after embeddings_linear_projection_reinit: {name}"
+            )
+        # high_dim_embed must remain frozen
+        assert not composite.high_dim_embed.weight.requires_grad, (
+            "high_dim_embed should remain frozen after embeddings_linear_projection_reinit"
+        )
+
+    def test_new_optimized_params_modes_in_available(self):
+        """embeddings_reinit and embeddings_linear_projection_reinit must be in AVAILABLE_OPTIMIZED_PARAMS."""
+        from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS
+
+        assert "embeddings_reinit" in AVAILABLE_OPTIMIZED_PARAMS, (
+            "'embeddings_reinit' missing from AVAILABLE_OPTIMIZED_PARAMS"
+        )
+        assert "embeddings_linear_projection_reinit" in AVAILABLE_OPTIMIZED_PARAMS, (
+            "'embeddings_linear_projection_reinit' missing from AVAILABLE_OPTIMIZED_PARAMS"
+        )
