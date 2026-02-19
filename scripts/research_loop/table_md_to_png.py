@@ -15,17 +15,60 @@ from pathlib import Path
 from PIL import Image
 
 
+# Emoji commonly used in LLM-generated tables -> symbols (wkhtmltoimage does not render emoji)
+_EMOJI_TO_SYMBOL = {
+    "\u2705": "[OK]",         # ✅ white check mark
+    "\u274c": "[X]",          # ❌ cross mark
+    "\u2714\ufe0f": "[OK]",   # ✔️ check mark
+    "\u2714": "[OK]",         # ✔ heavy check
+    "\u2716\ufe0f": "[X]",    # ✖️ cross mark
+    "\u2716": "[X]",          # ✖ heavy ballot X
+    "\u2b50": "*",            # ⭐ star
+    "\u2b50\ufe0f": "*",      # ⭐ star (variant)
+    "\U0001f3c6": "#1",       # 🏆 trophy
+    "\U0001f947": "1st",      # 🥇 1st place
+    "\U0001f948": "2nd",      # 🥈 2nd place
+    "\U0001f949": "3rd",      # 🥉 3rd place
+    "\U0001f4c8": "^",        # 📈 chart increasing
+    "\U0001f4c9": "v",        # 📉 chart decreasing
+    "\U0001f4ca": "",         # 📊 bar chart (remove)
+    "\u26a0\ufe0f": "!",      # ⚠️ warning
+    "\u26a0": "!",            # ⚠ warning
+    "\u27a1\ufe0f": "->",     # ➡️ right arrow
+    "\u2b05\ufe0f": "<-",     # ⬅️ left arrow
+    "\u2b06\ufe0f": "^",      # ⬆️ up arrow
+    "\u2b07\ufe0f": "v",      # ⬇️ down arrow
+    "\u2795": "+",            # ➕ plus
+    "\u2796": "-",            # ➖ minus
+    "\U0001f534": "(*)",      # 🔴 red circle
+    "\U0001f7e2": "(*)",      # 🟢 green circle
+    "\U0001f7e1": "(-)",      # 🟡 yellow circle
+    "\U0001f4a1": "(!)",      # 💡 light bulb
+    "\U0001f525": "(!)",      # 🔥 fire
+    "\u2728": "*",            # ✨ sparkles
+    "\U0001f3af": "(*)",      # 🎯 direct hit
+}
+
+
+def _replace_emoji_with_symbols(text: str) -> str:
+    """Replace common table emoji with ASCII/symbols for wkhtmltoimage compatibility."""
+    result = text
+    for emoji, symbol in _EMOJI_TO_SYMBOL.items():
+        result = result.replace(emoji, symbol)
+    return result
+
+
 TABLE = """
 | experiment                              | model                                                | arc   | hellaswag | mmlu  | mmlu_pro |
 |-----------------------------------------|------------------------------------------------------|------:|----------:|------:|---------:|
-| linear-projection-embeddings-poc        | Llama-3.2-1B_ft_emb_a16e753d                         | 49.17 |     30.23 | 40.32 |     9.72 |
-| linear-projection-embeddings-poc        | Llama-3.2-1B_ft_linear_projection_emb_905f1f90       | 23.56 |      0.07 |  0.00 |     0.07 |
-| linear-projection-embeddings-scaled     | Llama-3.2-1B_ft_emb_79810702                         | 50.45 |     29.09 | 37.46 |    10.09 |
-| linear-projection-embeddings-scaled     | Llama-3.2-1B_ft_linear_projection_emb_b72c6372       | 44.87 |     22.55 | 26.41 |     7.13 |
-| linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_emb_5ce12b88                         | 60.69 |     42.83 | 54.09 |    11.95 |
-| linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_linear_projection_emb_5f25cc92       | 36.48 |      4.75 |  0.00 |     4.45 |
-| original_models                         | Llama-3.2-1B                                         | 48.78 |     30.13 | 40.80 |     9.49 |
-| original_models                         | Llama-3.2-3B                                         | 58.77 |     44.40 | 56.96 |    11.80 |
+| ✅linear-projection-embeddings-poc        | Llama-3.2-1B_ft_emb_a16e753d                         | 49.17 |     30.23 | 40.32 |     9.72 |
+| ✅linear-projection-embeddings-poc        | Llama-3.2-1B_ft_linear_projection_emb_905f1f90       | 23.56 |      0.07 |  0.00 |     0.07 |
+| ✅linear-projection-embeddings-scaled     | Llama-3.2-1B_ft_emb_79810702                         | 50.45 |     29.09 | 37.46 |    10.09 |
+| ✅linear-projection-embeddings-scaled     | Llama-3.2-1B_ft_linear_projection_emb_b72c6372       | 44.87 |     22.55 | 26.41 |     7.13 |
+| ✅linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_emb_5ce12b88                         | 60.69 |     42.83 | 54.09 |    11.95 |
+| ✅linear-projection-embeddings-scaled-3b  | Llama-3.2-3B_ft_linear_projection_emb_5f25cc92       | 36.48 |      4.75 |  0.00 |     4.45 |
+| ✅original_models                         | Llama-3.2-1B                                         | 48.78 |     30.13 | 40.80 |     9.49 |
+| ✅original_models                         | Llama-3.2-3B                                         | 58.77 |     44.40 | 56.96 |    11.80 |
 """
 
 
@@ -168,6 +211,7 @@ def md_table_to_png(
     Returns:
         Path to the created PNG file. Caller may read bytes or move/delete the file.
     """
+    md_content = _replace_emoji_with_symbols(md_content)
     md_path: Path
     own_md = False
     if output_path is None:
