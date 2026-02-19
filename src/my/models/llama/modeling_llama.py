@@ -66,10 +66,10 @@ class LlamaLinearProjectionEmbedding(nn.Module):
         self.high_dim_embed = (
             high_dim_embed
             if high_dim_embed is not None
-            else nn.Embedding(vocab_size, hidden_size, padding_idx=padding_idx or 0)
+            else nn.Embedding(vocab_size, hidden_size, padding_idx=padding_idx)
         )
         self.low_dim_embed = nn.Embedding(
-            vocab_size, embedding_low_dim, padding_idx=padding_idx or 0
+            vocab_size, embedding_low_dim, padding_idx=padding_idx
         )
         self.linear = nn.Linear(embedding_low_dim, hidden_size)
 
@@ -607,7 +607,6 @@ _register_my_llama_for_auto()
 
 
 __all__ = [
-    "LlamaForCausalLM",
     "LlamaLinearProjectionEmbedding",
     "LlamaModel",
     "LlamaPreTrainedModel",
