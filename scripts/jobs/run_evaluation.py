@@ -10,6 +10,14 @@ from mls.manager.job.utils import get_in_progress_jobs, training_job_api_from_pr
 from my.constants import BENCHMARK_GROUPS
 
 
+def _checkpoint_has_all_benchmark_results(checkpoint: Path, benchmarks: tuple) -> bool:
+    """Return True if checkpoint has evaluation/<benchmark>.json for every benchmark."""
+    eval_dir = checkpoint / "evaluation"
+    if not eval_dir.is_dir():
+        return False
+    return all((eval_dir / f"{b}.json").exists() for b in benchmarks)
+
+
 def _checkpoint_step(path: Path) -> int:
     """Extract step number from checkpoint dir name (e.g. checkpoint-1000 -> 1000)."""
     name = path.name
@@ -171,6 +179,21 @@ if __name__ == "__main__":
         if output_json:
             print(json.dumps({"jobs": [], "launched": 0}, ensure_ascii=False, default=str))
         sys.exit(0)
+
+    benchmarks_for_group = BENCHMARK_GROUPS[args.benchmark_group]
+    checkpoints_to_evaluate = []
+    for checkpoint in checkpoints:
+        try:
+            rel_checkpoint = checkpoint.relative_to(project_root)
+        except ValueError:
+            rel_checkpoint = checkpoint
+
+        if _checkpoint_has_all_benchmark_results(checkpoint, benchmarks_for_group) and not args.force:
+            _log(f"\033[33mSkipping: all benchmark results exist:\033[0m {rel_checkpoint}", output_json)
+            continue
+        checkpoints_to_evaluate.append(checkpoint)
+
+    checkpoints = checkpoints_to_evaluate
 
     _log(f"Found {len(checkpoints)} checkpoint(s) to evaluate.", output_json)
     launched_jobs: List[dict] = []
