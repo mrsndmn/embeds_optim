@@ -102,5 +102,5 @@ class TrainingStage(PipelineStage):
             status=StageStatus.SUCCESS,
             message=f"{len(succeeded)} training job(s) completed successfully",
             succeeded_jobs=succeeded,
-            output=full_output,
+            output=f"{training_jobs}", # full_output,
         )
