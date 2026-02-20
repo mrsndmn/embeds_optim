@@ -22,8 +22,8 @@ def random_reinit_embeddings_low_dim_ablation_128k_experiments() -> list[dict]:
     10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
 
     Jobs:
-      1–3: embeddings_linear_projection_reinit, embedding_low_dim ∈ {128, 256, 512}, wd=0.1.
-      4:   embeddings_reinit (no projection), wd=0.01 (default).
+      1–3, 5–6: embeddings_linear_projection_reinit, embedding_low_dim ∈ {128, 256, 512, 1024, 2048}, wd=0.1.
+      4:        embeddings_reinit (no projection), wd=0.01 (default).
     """
     experiment_group = "random-reinit-embeddings-low-dim-ablation-128k"
     experiment_slug = "random_reinit_low_dim_ablation_128k"
@@ -64,6 +64,18 @@ def random_reinit_embeddings_low_dim_ablation_128k_experiments() -> list[dict]:
             "random reinit embeds only (no projection, 128k-tok-batch)",
             "embeddings_reinit",
             [],
+        ),
+        (
+            "ft_reinit_lp_emb_1024",
+            "random reinit embeds + low-dim projection (dim=1024, 128k-tok-batch)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 1024", "--weight_decay 0.1"],
+        ),
+        (
+            "ft_reinit_lp_emb_2048",
+            "random reinit embeds + low-dim projection (dim=2048, 128k-tok-batch)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 2048", "--weight_decay 0.1"],
         ),
     ]
 
