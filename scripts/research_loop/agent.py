@@ -537,6 +537,7 @@ class AgentHelper:
                     pass
             with gen_ctx as gen:
                 async for message in query(prompt=prompt, options=options):
+                    self._display_message(message)
                     oneshot_messages.append(message)
                     if isinstance(message, AssistantMessage):
                         text_parts.append(_collect_text(message))
