@@ -1081,6 +1081,7 @@ Below is the experiment plan. Implement all required code changes.
    - Add test modules/files under `./tests/` (e.g. `tests/test_<feature>.py`).
    - Tests should cover the main behavior added or changed for this experiment (imports, config loading, model/tokenizer building, or key functions).
    - Use pytest conventions; ensure tests are discoverable (e.g. `test_*.py` or `*_test.py`).
+   - DO NOT write pytest tests for run_training.py and run_evaluation.py
 3. Run the test suite:
    ```bash
    PYTHONPATH=./src pytest ./tests/ -v
