@@ -374,13 +374,27 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 
 ### Random reinit + low-dim ablation results — Llama 1B (Jobs 21–24)
 
-| experiment                                  | model                                          | reinit         | optimized_params                    | low_dim | arc | hellaswag | mmlu | mmlu_pro |
-|---------------------------------------------|------------------------------------------------|----------------|-------------------------------------|---------|-----|-----------|------|----------|
-| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_lp_emb_128_f2996e83    | normal(0,1/√d) | embeddings_linear_projection_reinit | 128     | —   | —         | —    | —        |
-| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_lp_emb_256_490a41c8    | normal(0,1/√d) | embeddings_linear_projection_reinit | 256     | —   | —         | —    | —        |
-| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_lp_emb_512_1619a574    | normal(0,1/√d) | embeddings_linear_projection_reinit | 512     | —   | —         | —    | —        |
-| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_emb_e67d1b8a           | normal(0,1/√d) | embeddings_reinit                   | —       | —   | —         | —    | —        |
-| original_models                             | Llama-3.2-1B                                  | —              | —                                   | —       | 48.78 | 30.13   | 40.80 | 9.49    |
+*Evaluation pending — results not yet available.*
+
+| experiment                                  | model                                          | reinit         | optimized_params                    | low_dim | arc   | hellaswag | mmlu  | mmlu_pro |
+|---------------------------------------------|------------------------------------------------|----------------|-------------------------------------|---------|-------|-----------|-------|----------|
+| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_lp_emb_128_f2996e83    | normal(0,1/√d) | embeddings_linear_projection_reinit | 128     | —     | —         | —     | —        |
+| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_lp_emb_256_490a41c8    | normal(0,1/√d) | embeddings_linear_projection_reinit | 256     | —     | —         | —     | —        |
+| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_lp_emb_512_1619a574    | normal(0,1/√d) | embeddings_linear_projection_reinit | 512     | —     | —         | —     | —        |
+| random-reinit-embeddings-low-dim-ablation   | Llama-3.2-1B_ft_reinit_emb_e67d1b8a           | normal(0,1/√d) | embeddings_reinit                   | —       | —     | —         | —     | —        |
+| original_models                             | Llama-3.2-1B                                  | —              | —                                   | —       | 48.78 | 30.13     | 40.80 | 9.49     |
+
+### Random reinit + low-dim ablation results, ~128k token batch — Llama 1B (Jobs 25–28)
+
+| experiment                                      | model                                          | reinit         | optimized_params                    | low_dim | arc   | hellaswag | mmlu  | mmlu_pro |
+|-------------------------------------------------|------------------------------------------------|----------------|-------------------------------------|---------|-------|-----------|-------|----------|
+| random-reinit-embeddings-low-dim-ablation-128k  | Llama-3.2-1B_ft_reinit_lp_emb_128_b8fe464d    | normal(0,1/√d) | embeddings_linear_projection_reinit | 128     | 48.21 | 26.20     | 27.48 | 5.08     |
+| random-reinit-embeddings-low-dim-ablation-128k  | Llama-3.2-1B_ft_reinit_lp_emb_256_1cf815cc    | normal(0,1/√d) | embeddings_linear_projection_reinit | 256     | 46.09 | 26.14     | 26.89 | 4.10     |
+| random-reinit-embeddings-low-dim-ablation-128k  | Llama-3.2-1B_ft_reinit_lp_emb_512_60379301    | normal(0,1/√d) | embeddings_linear_projection_reinit | 512     | 49.21 | 28.76     | 31.85 | 6.06     |
+| random-reinit-embeddings-low-dim-ablation-128k  | Llama-3.2-1B_ft_reinit_emb_7f5a2fa6           | normal(0,1/√d) | embeddings_reinit                   | —       | 48.25 | 26.80     | 26.95 | 5.56     |
+| original_models                                 | Llama-3.2-1B                                  | —              | —                                   | —       | 48.78 | 30.13     | 40.80 | 9.49     |
+| random-reinit-embeddings (Job 19, 10k steps)    | Llama-3.2-1B_ft_reinit_lp_emb_8c0bf1f7        | normal(0,1/√d) | embeddings_linear_projection_reinit | 128     | 44.21 | 24.02     | 20.64 | 5.11     |
+| random-reinit-embeddings (Job 20, 10k steps)    | Llama-3.2-1B_ft_reinit_emb_bcc573e0           | normal(0,1/√d) | embeddings_reinit                   | —       | 42.72 | 24.98     | 14.21 | 3.39     |
 
 <!-- END GENERATED TABLES -->
 
@@ -633,21 +647,59 @@ Random reinitialisation of the embedding table is **fatal** to model quality, re
 
 ---
 
+### Random reinit + low-dim ablation conclusions, ~128k token batch (Jobs 25–28)
+
+At 50k steps with seq_len=2048 and a ~128k-token global batch, random-reinit models **partially recover** compared to the 10k-step / 512-token runs (Jobs 19–20), but remain far below the pretrained-init baselines. Summary vs. reference points:
+
+| model / setting                                         | low_dim | steps | tok_batch | ARC   | HellaSwag | MMLU  | MMLU-Pro |
+|---------------------------------------------------------|---------|-------|-----------|-------|-----------|-------|----------|
+| original 1B (no fine-tune)                              | —       | —     | —         | 48.78 | **30.13** | **40.80** | 9.49 |
+| scaled emb baseline, pretrained init (Job 4)            | —       | 10k   | ~98k      | 50.45 | 29.09     | 37.46 | 10.09    |
+| lin-proj normal_1e-5 scaled, pretrained init (Job 11)   | 128     | 10k   | ~26k      | 50.16 | 30.17     | **39.94** | 9.10 |
+| random reinit + lin-proj (Job 19)                       | 128     | 10k   | ~26k      | 44.21 | 24.02     | 20.64 | 5.11     |
+| random reinit embed-only (Job 20)                       | —       | 10k   | ~26k      | 42.72 | 24.98     | 14.21 | 3.39     |
+| reinit + lin-proj, low_dim=128, 128k-tok (**Job 25**)   | 128     | 50k   | ~131k     | 48.21 | 26.20     | 27.48 | 5.08     |
+| reinit + lin-proj, low_dim=256, 128k-tok (**Job 26**)   | 256     | 50k   | ~131k     | 46.09 | 26.14     | 26.89 | 4.10     |
+| reinit + lin-proj, low_dim=512, 128k-tok (**Job 27**) ★ | 512     | 50k   | ~131k     | **49.21** | **28.76** | **31.85** | **6.06** |
+| reinit embed-only, 128k-tok (**Job 28**)                | —       | 50k   | ~131k     | 48.25 | 26.80     | 26.95 | 5.56     |
+
+**Key findings (Jobs 25–28):**
+
+1. **5× more training (50k vs. 10k steps) + 4× longer context (2048 tokens) enables partial but incomplete recovery.** ARC rises from 42–44 (Jobs 19–20) to 46–49 (Jobs 25–28), HellaSwag from 24 to 26–29, MMLU from 14–21 to 27–32. None of the reinit models reach the pretrained-init baselines on MMLU (27–32 vs. 37–40) or MMLU-Pro (4–6 vs. 9–10).
+
+2. **`embedding_low_dim=512` (Job 27) is the clear winner among reinit variants**, scoring best on all four benchmarks: ARC 49.21 (within 1.57 pts of original 1B), HellaSwag 28.76 (only −1.37 vs. original), MMLU 31.85, MMLU-Pro 6.06. The larger bottleneck dimension provides substantially more representational capacity for the relearning signal to flow through — an effect not visible at 10k steps (Jobs 19–20 used dim=128 only).
+
+3. **`embedding_low_dim=256` (Job 26) is unexpectedly the worst on ARC and MMLU-Pro**, underperforming even the embed-only baseline (Job 28). This is anomalous; 256 should sit between 128 and 512 but instead dips below both. Possible causes: (a) unlucky random seed; (b) non-monotonic bottleneck interaction with the relearning dynamics at this compute budget. Warrants re-run before drawing conclusions.
+
+4. **Plain reinit embed-only (Job 28) is competitive with lin-proj low_dim=128 (Job 25)** at this scale: Job 28 (ARC 48.25, HellaSwag 26.80, MMLU 26.95, MMLU-Pro 5.56) vs. Job 25 (ARC 48.21, HellaSwag 26.20, MMLU 27.48, MMLU-Pro 5.08). The projection path with dim=128 provides essentially no benefit over plain embedding tuning when both embedding tables are randomly reinitialised — only a much larger dim (512) breaks this symmetry.
+
+5. **HellaSwag gap vs. original 1B is the most stubborn.** Even Job 27 (best overall) reaches only 28.76 vs. 30.13 (−1.37). This suggests HellaSwag-relevant reasoning capabilities are among the last to recover under random reinit, even at long training budgets.
+
+6. **Jobs 21–24 (~262k token batch, same 50k steps) evaluation is still pending.** Once available, the comparison between the 128k-token and 262k-token batches will reveal whether larger batch size (i.e. fewer but larger gradient steps) helps or hurts recovery from random reinit. Job 27's strong performance suggests the smaller batch (more gradient steps) may be advantageous for relearning token semantics.
+
+7. **Random reinit recovery remains fundamentally limited.** Even Job 27 (best case: 50k steps, dim=512, 128k-tok batch) scores 31.85 on MMLU vs. 39.94 for the pretrained-init lin-proj baseline (Job 11) — a gap of −8.09 pts. Closing this gap would likely require either a much larger token budget (hundreds of thousands of steps) or a curriculum strategy that warms up from pretrained embeddings.
+
+---
+
 **Recommended next steps:**
 
-1. **[Highest priority] Run comparison against the scaled embedding baseline on the same sequence length and token budget.** All init-ablation scaled runs used `max_sequence_length=512` while the scaled embedding baseline (Job 4) used `max_sequence_length=2048`. To make a fair apples-to-apples comparison, run lin-proj with normal_1e-5 + wd=0.01 and zeros + wd=0.1 on the 2048-token regime (same setup as Jobs 3–6) with near-zero init, and compare directly to Jobs 4 and 6.
+1. **[Highest priority] Await and evaluate Jobs 21–24** (~262k token batch, 50k steps): compare against Jobs 25–28 to quantify the batch-size effect on random-reinit recovery. If 128k-token batch (Jobs 25–28) is clearly better than 262k-token batch (Jobs 21–24), this implies more gradient steps per token budget is optimal for embedding relearning.
 
-2. **Do not pursue random reinit variants further** without a fundamentally different strategy (e.g. a warm-start curriculum from the pretrained embeddings, or a very long training run with much more data). The 10k-step budget is insufficient for relearning token semantics from scratch.
+2. **Re-run Job 26 (low_dim=256, 128k-tok)** to check whether the anomalously low ARC/MMLU-Pro is reproducible or a fluke. If reproducible, investigate whether there is a non-monotonic optimum in `embedding_low_dim` for random-reinit training.
 
-3. **Investigate 3B zeros+wd=0.01 HellaSwag anomaly (Job 16, 43.68).** Re-run with the same config to determine reproducibility. If reproducible, examine whether zeros init with low weight decay causes systematically slower HellaSwag learning at 3B scale.
+3. **Run `embedding_low_dim=512` with pretrained-init** (i.e., no random reinit, normal lin-proj setup with near-zero init) to determine whether the dim=512 improvement in Jobs 25–28 reflects a genuine capacity benefit that also applies to the well-initialised regime — or whether it is purely a reinit-recovery phenomenon.
 
-4. **Add a separate lower LR parameter group for `low_dim_embed` + `linear`.** Even with near-zero init, a dedicated LR (e.g. 0.1× the base LR) may further improve stability and allow larger `embedding_low_dim` values. Ablate at 1B scale with the now-confirmed stable init configs.
+4. **Run comparison against the scaled embedding baseline on the same sequence length and token budget.** All init-ablation scaled runs used `max_sequence_length=512` while the scaled embedding baseline (Job 4) used `max_sequence_length=2048`. To make a fair apples-to-apples comparison, run lin-proj with normal_1e-5 + wd=0.01 and zeros + wd=0.1 on the 2048-token regime (same setup as Jobs 3–6) with near-zero init, and compare directly to Jobs 4 and 6.
 
-5. **Ablate `embedding_low_dim`** (64 vs. 128 vs. 256) at 1B scale with normal_1e-5+wd=0.01 and zeros+wd=0.1. The scaled runs used dim=128; it is worth verifying whether a larger dim helps MMLU-Pro or a smaller dim is sufficient.
+5. **Do not pursue random reinit variants further** without a fundamentally different strategy (e.g. a warm-start curriculum from the pretrained embeddings, or a very long training run with much more data). Even at 50k steps, random-reinit models fail to close the MMLU gap vs. pretrained-init baselines.
 
-6. **Investigate the systematic MMLU regression** (~1–2 pts in all fine-tuned models with pretrained init). Affects both model sizes, all architectures, and all training regimes. Consider auditing the training dataset for MMLU-unfriendly content or evaluating MMLU-specific subsets at intermediate checkpoints.
+6. **Investigate 3B zeros+wd=0.01 HellaSwag anomaly (Job 16, 43.68).** Re-run with the same config to determine reproducibility. If reproducible, examine whether zeros init with low weight decay causes systematically slower HellaSwag learning at 3B scale.
 
-7. **Add an output-norm monitoring callback** (optional). Log the L2 norm ratio `‖linear(low_dim_embed(x))‖ / ‖high_dim_embed(x)‖` during training to confirm the projection starts near zero and grows smoothly. Useful for diagnosing instability in future hyperparameter sweeps.
+7. **Add a separate lower LR parameter group for `low_dim_embed` + `linear`.** Even with near-zero init, a dedicated LR (e.g. 0.1× the base LR) may further improve stability and allow larger `embedding_low_dim` values. Ablate at 1B scale with the now-confirmed stable init configs.
+
+8. **Investigate the systematic MMLU regression** (~1–2 pts in all fine-tuned models with pretrained init). Affects both model sizes, all architectures, and all training regimes. Consider auditing the training dataset for MMLU-unfriendly content or evaluating MMLU-specific subsets at intermediate checkpoints.
+
+9. **Add an output-norm monitoring callback** (optional). Log the L2 norm ratio `‖linear(low_dim_embed(x))‖ / ‖high_dim_embed(x)‖` during training to confirm the projection starts near zero and grows smoothly. Useful for diagnosing instability in future hyperparameter sweeps.
 
 ---
 
@@ -668,3 +720,4 @@ Random reinitialisation of the embedding table is **fatal** to model quality, re
 - 2025-02-19 Results updated (v7): Random reinit evaluation complete (Jobs 19–20). Both random-reinit variants collapse severely: Job 19 (reinit + lin-proj): ARC 44.21, HellaSwag 24.02, MMLU 20.64, MMLU-Pro 5.11; Job 20 (reinit embed-only): ARC 42.72, HellaSwag 24.98, MMLU 14.21, MMLU-Pro 3.39 — worst MMLU/MMLU-Pro of all runs. Key verdict: pretrained embedding initialisation is essential; the frozen high-dim anchor in the working lin-proj architecture (Jobs 11–18) is the critical stabiliser. Random reinit discards this anchor and causes forgetting equivalent to or worse than kaiming-uniform linear init at early steps. Do not pursue random reinit variants without a fundamentally different training curriculum. Recommended next experiments: (1) seq-len 2048 apples-to-apples comparison for lin-proj vs. emb baseline; (2) separate LR group for projection params; (3) embedding_low_dim ablation.
 - 2025-02-19 Random reinit low-dim ablation added (Jobs 21–24): 4 new Llama 1B jobs on 8 GPUs (a100.8gpu), 50k steps, 1000 warmup steps, max_sequence_length=2048, total_batch_size=128 (per_device=4, grad_accum=4, num_gpus=8). Jobs 21–23 sweep embedding_low_dim ∈ {128, 256, 512} with random reinit of both nn.Embedding tables (normal std=1/√d_model) and kaiming-uniform init on the linear projection (wd=0.1). Job 24 is the no-projection reinit baseline at the same compute budget. New function `random_reinit_embeddings_low_dim_ablation_experiments()` added to `run_training.py`. Goal: determine whether 5× longer training (50k steps) and longer context (2048 tokens) enable recovery from random embedding reinit, and whether a larger bottleneck dimension (256/512) provides any advantage over the 128-dim used in Jobs 19–20.
 - 2025-02-19 Random reinit low-dim ablation at ~128k token batch added (Jobs 25–28): repeat Jobs 21–24 with halved global token batch size (~131k tokens = 64 sequences × 2048 tokens) to study batch-size sensitivity of random-reinit recovery. With num_gpus=8, per_device_train_batch_size=4, gradient_accumulation_steps=2. save_steps=5000 for 10 evenly-spaced checkpoints. New function `random_reinit_embeddings_low_dim_ablation_128k_experiments()` added to `run_training.py`. No additional code changes required.
+- 2025-02-20 Results updated (v8): Random reinit low-dim ablation at 128k token batch complete (Jobs 25–28). Key findings: (1) 50k steps + 2048 context enables partial recovery vs. 10k-step runs (Jobs 19–20) — ARC reaches 46–49, HellaSwag 26–29, MMLU 27–32, vs. 43–44 / 24–25 / 14–21 at 10k steps; (2) embedding_low_dim=512 (Job 27) is the best reinit variant: ARC 49.21, HellaSwag 28.76, MMLU 31.85, MMLU-Pro 6.06 — largest bottleneck provides most representational capacity for relearning; (3) low_dim=256 (Job 26) anomalously underperforms both 128 and 512 variants — warrants re-run; (4) plain reinit embed-only (Job 28) matches lin-proj low_dim=128 (Job 25) closely, suggesting projection path needs dim≥512 to be beneficial under random reinit; (5) MMLU gap vs. pretrained-init baseline (Job 11, MMLU 39.94) remains −8 pts even at best, confirming random reinit cannot be recovered within this compute budget. Jobs 21–24 (~262k token batch, same 50k steps) evaluation still pending for batch-size comparison.
