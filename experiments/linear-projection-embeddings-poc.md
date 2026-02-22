@@ -20,7 +20,7 @@ Test whether the **linear projection trick** for embeddings (successful in promp
   - `warmup_steps`: 1 000
   - `save_steps`: 5 000 (10 checkpoints total)
   - `limit_dataset_items`: 0 (no limit, full dataset)
-  - `optimized_params`: `embeddings_linear_projection_reinit` (Jobs 25–27, 29–32) or `embeddings_reinit` (Job 28)
+  - `optimized_params`: `embeddings_linear_projection_reinit` (Jobs 25–27, 29–30, 31–36) or `embeddings_reinit` (Job 28)
 - **Artifact paths:** `artifacts/experiments/random-reinit-embeddings-low-dim-ablation-128k/<model_slug>_<description_short>_<cmd_hash>/checkpoint-<step>/`
 
 ---
@@ -92,18 +92,18 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 
 **Implemented in `scripts/jobs/run_training.py`** as `random_reinit_embeddings_low_dim_ablation_128k_experiments()`; output dirs under `artifacts/experiments_in_progress/random-reinit-embeddings-low-dim-ablation-128k/<model_slug>_<description_short>_<cmd_hash>`.
 
-### Random reinit + low-dim projection ablation (4 GPU variant) — Llama 1B, `embedding_low_dim` sweep (1024, 2048), ~128k token batch
+### Random reinit + low-dim projection ablation (4 GPU variant) — Llama 1B, `embedding_low_dim` sweep (768, 1024, 1536, 2048, 3072, 4096), ~128k token batch
 
-**Motivation:** Test larger projection dimensions (1024, 2048) on a 4-GPU instance instead of 8-GPU to investigate whether increased capacity enables better recovery from random reinit while using fewer resources.
+**Motivation:** Test a wider range of projection dimensions (768, 1024, 1536, 2048, 3072, 4096) on a 4-GPU instance instead of 8-GPU to investigate whether increased capacity enables better recovery from random reinit while using fewer resources. This ablation aims to map the complete non-monotonic landscape between 512 (Job 27) and larger dimensions, particularly investigating the intermediate region (768–1536) and beyond 2048 to determine if higher capacities improve MMLU-Pro recovery.
 
 **Weight initialisation details:**
 
-- **Jobs 31–32 — Random reinit + low-dim projection, `embedding_low_dim` ablation (4 GPU):**
+- **Jobs 31–36 — Random reinit + low-dim projection, `embedding_low_dim` ablation (4 GPU):**
   - Same initialization as Jobs 25–27, 29–30: `nn.Embedding` (`low_dim_embed` and `high_dim_embed`): reinitialise with `normal(mean=0, std=1/√d_model)` where `d_model = hidden_size = 2048` for Llama 1B → `std ≈ 0.022`.
   - `linear` projection: random kaiming-uniform init (PyTorch default), `weight_decay = 0.1`.
   - Trainable: `low_dim_embed`, `linear`; `high_dim_embed` frozen.
   - `optimized_params`: `embeddings_linear_projection_reinit`.
-  - `embedding_low_dim`: 1024 (Job 31), 2048 (Job 32).
+  - `embedding_low_dim`: 768 (Job 31), 1024 (Job 32), 1536 (Job 33), 2048 (Job 34), 3072 (Job 35), 4096 (Job 36).
 
 **Training config:**
 - `num_gpus`: 4, `instance_type`: `a100.4gpu`
@@ -117,8 +117,12 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 
 | # | Description | reinit | optimized_params | embedding_low_dim | num_gpus | instance_type | total_batch_size (seqs) | token_batch_size | grad_accum | per_device_bs | max_sequence_length | max_steps | warmup_steps | weight_decay |
 |---|-------------|--------|-----------------|-------------------|----------|---------------|-------------------------|------------------|------------|---------------|---------------------|-----------|--------------|--------------|
-| 31 | Llama 1B, random reinit + lin-proj, low_dim=1024, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit | 1024 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
-| 32 | Llama 1B, random reinit + lin-proj, low_dim=2048, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit | 2048 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 31 | Llama 1B, random reinit + lin-proj, low_dim=768, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit | 768 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 32 | Llama 1B, random reinit + lin-proj, low_dim=1024, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit | 1024 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 33 | Llama 1B, random reinit + lin-proj, low_dim=1536, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit | 1536 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 34 | Llama 1B, random reinit + lin-proj, low_dim=2048, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit | 2048 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 35 | Llama 1B, random reinit + lin-proj, low_dim=3072, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit | 3072 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 36 | Llama 1B, random reinit + lin-proj, low_dim=4096, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit | 4096 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
 
 Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 
@@ -128,7 +132,7 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 
 ## Results
 
-### Random reinit + low-dim ablation results, ~128k token batch — Llama 1B (Jobs 25–32)
+### Random reinit + low-dim ablation results, ~128k token batch — Llama 1B (Jobs 25–36)
 
 | experiment                                      | model                                          | reinit         | optimized_params                    | low_dim | num_gpus | arc   | hellaswag | mmlu  | mmlu_pro |
 |-------------------------------------------------|------------------------------------------------|----------------|-------------------------------------|---------|----------|-------|-----------|-------|----------|
@@ -212,3 +216,4 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 - 2025-02-20 Extended ablation: Added Jobs 29–30 to test larger projection dimensions (low_dim=1024, 2048) to further investigate whether increased capacity enables better recovery from random reinit. Updated `random_reinit_embeddings_low_dim_ablation_128k_experiments()` to include these variants.
 - 2025-02-22 Added 4-GPU variant (Jobs 31–32): Created new function `random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu()` to test low_dim ∈ {1024, 2048} on 4 GPUs (a100.4gpu) instead of 8 GPUs. Same total_batch_size (64 sequences, ~131k tokens) but with gradient_accumulation_steps=4 instead of 2. Goal: test larger projection dimensions with fewer GPU resources.
 - 2025-02-22 Results updated: All Jobs 25–30 complete. **Major finding**: Larger bottleneck dimensions (1024–2048) enable near-complete recovery from random reinit on reasoning benchmarks. Job 30 (low_dim=2048) **surpasses the original 1B baseline on ARC** (50.50 vs. 48.78, +1.72 pts) and nearly closes the gap on HellaSwag (28.96 vs. 30.13, −1.17 pts). MMLU gap reduced from −8.95 (low_dim=512) to −6.32 (low_dim=2048). **Anomaly**: MMLU-Pro shows non-monotonic behavior—low_dim=1024 scores 7.41 (best) while low_dim=2048 drops to 5.50 (below low_dim=512 at 6.06). Possible overfitting or optimization instability at 2048-dim projection. Do not discard random reinit for reasoning-focused models; consider pretrained-init experiments next.
+- 2025-02-22 Extended 4-GPU ablation (Jobs 31–36): Expanded `random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu()` to ablate low dim projection sizes: 768, 1024, 1536, 2048, 3072, 4096. Goal: map the complete non-monotonic landscape between 512 and larger dimensions, investigate intermediate region (768–1536), and test whether capacities beyond 2048 improve MMLU-Pro recovery or exacerbate the observed anomaly.

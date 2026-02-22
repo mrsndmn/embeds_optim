@@ -114,7 +114,7 @@ def random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu() -> list[di
     """Random reinit embeddings, low-dim ablation at ~128k token batch (4 GPU variant): Llama 1B, 4 GPU, 50k steps, seq_len=2048.
 
     Same setup as random_reinit_embeddings_low_dim_ablation_128k_experiments() but with 4 GPUs instead of 8,
-    and only testing larger projection dimensions (1024, 2048).
+    and ablating low dim projection sizes: 768, 1024, 1536, 2048, 3072, 4096.
 
     With num_gpus=4, per_device_train_batch_size=4:
       gradient_accumulation_steps = 64 / (4 * 4) = 4 → total_batch_size = 4*4*4 = 64 sequences
@@ -122,7 +122,7 @@ def random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu() -> list[di
     10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
 
     Jobs:
-      1–2: embeddings_linear_projection_reinit, embedding_low_dim ∈ {1024, 2048}, wd=0.1.
+      1–6: embeddings_linear_projection_reinit, embedding_low_dim ∈ {768, 1024, 1536, 2048, 3072, 4096}, wd=0.1.
     """
     experiment_group = "random-reinit-embeddings-low-dim-ablation-128k"
     experiment_slug = "random_reinit_low_dim_ablation_128k_4gpu"
@@ -140,16 +140,40 @@ def random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu() -> list[di
 
     variants = [
         (
+            "ft_reinit_lp_emb_768",
+            "random reinit embeds + low-dim projection (dim=768, 128k-tok-batch, 4gpu)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 768", "--weight_decay 0.1"],
+        ),
+        (
             "ft_reinit_lp_emb_1024",
             "random reinit embeds + low-dim projection (dim=1024, 128k-tok-batch, 4gpu)",
             "embeddings_linear_projection_reinit",
             ["--embedding_low_dim 1024", "--weight_decay 0.1"],
         ),
         (
+            "ft_reinit_lp_emb_1536",
+            "random reinit embeds + low-dim projection (dim=1536, 128k-tok-batch, 4gpu)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 1536", "--weight_decay 0.1"],
+        ),
+        (
             "ft_reinit_lp_emb_2048",
             "random reinit embeds + low-dim projection (dim=2048, 128k-tok-batch, 4gpu)",
             "embeddings_linear_projection_reinit",
             ["--embedding_low_dim 2048", "--weight_decay 0.1"],
+        ),
+        (
+            "ft_reinit_lp_emb_3072",
+            "random reinit embeds + low-dim projection (dim=3072, 128k-tok-batch, 4gpu)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 3072", "--weight_decay 0.1"],
+        ),
+        (
+            "ft_reinit_lp_emb_4096",
+            "random reinit embeds + low-dim projection (dim=4096, 128k-tok-batch, 4gpu)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 4096", "--weight_decay 0.1"],
         ),
     ]
 
