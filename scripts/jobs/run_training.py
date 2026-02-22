@@ -67,6 +67,18 @@ def random_reinit_embeddings_low_dim_ablation_128k_experiments() -> list[dict]:
             "embeddings_reinit",
             [],
         ),
+        (
+            "ft_reinit_lp_emb_1024",
+            "random reinit embeds + low-dim projection (dim=1024, 128k-tok-batch)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 1024", "--weight_decay 0.1"],
+        ),
+        (
+            "ft_reinit_lp_emb_2048",
+            "random reinit embeds + low-dim projection (dim=2048, 128k-tok-batch)",
+            "embeddings_linear_projection_reinit",
+            ["--embedding_low_dim 2048", "--weight_decay 0.1"],
+        ),
     ]
 
     configs = []
