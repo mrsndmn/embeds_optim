@@ -174,6 +174,22 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         for p in composite.linear.parameters():
             p.requires_grad = True
 
+    elif optimized_params == "embeddings_reinit_selective_wd":
+        # Reinitialise embed_tokens with normal(mean=0, std=1/sqrt(hidden_size)), then train it.
+        # Selective weight decay (decoupled AdamW-style) will be applied by the Trainer
+        # only to embeddings of tokens that appear in the current batch.
+        _untie_lm_head_embeds(model, config)
+
+        hidden_size = config.hidden_size
+        std = hidden_size ** -0.5
+        nn.init.normal_(model.model.embed_tokens.weight, mean=0.0, std=std)
+        print(f"[build_model] embeddings_reinit_selective_wd: reinitialised embed_tokens with normal(0, {std:.6f})")
+        print(f"[build_model] embeddings_reinit_selective_wd: selective weight decay will be applied by Trainer (strength={training_args.selective_weight_decay})")
+
+        freeze_model(model)
+        for p in model.model.embed_tokens.parameters():
+            p.requires_grad = True
+
     elif optimized_params == "lora":
         from peft import LoraConfig, TaskType
 

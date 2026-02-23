@@ -16,6 +16,19 @@ from transformers.trainer_utils import EvalLoopOutput, denumpify_detensorize, ha
 
 class MyTrainer(Trainer):
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Initialize tracking for selective weight decay
+        self.tokens_seen_in_batch = None
+        self.use_selective_weight_decay = (
+            hasattr(self.args, "optimized_params")
+            and self.args.optimized_params == "embeddings_reinit_selective_wd"
+            and hasattr(self.args, "selective_weight_decay")
+            and self.args.selective_weight_decay > 0
+        )
+        if self.use_selective_weight_decay:
+            print(f"[MyTrainer] Selective weight decay enabled (strength={self.args.selective_weight_decay})")
+
     def prepare_model_before_training(model, tokenizer):
         return
 
@@ -168,7 +181,67 @@ class MyTrainer(Trainer):
 
         return (loss, outputs) if return_outputs else loss
 
+    def training_step(self, model: nn.Module, inputs: dict[str, torch.Tensor | Any]) -> torch.Tensor:
+        """
+        Override training_step to track tokens seen in the batch for selective weight decay.
+        """
+        # Track tokens if selective weight decay is enabled
+        if self.use_selective_weight_decay and "input_ids" in inputs:
+            input_ids = inputs["input_ids"]
+            # Get unique token IDs from the current micro-batch
+            # We'll accumulate across gradient accumulation steps
+            unique_tokens = torch.unique(input_ids).cpu()
 
+            if self.tokens_seen_in_batch is None:
+                # First micro-batch in gradient accumulation window
+                self.tokens_seen_in_batch = set(unique_tokens.tolist())
+            else:
+                # Accumulate tokens across micro-batches
+                self.tokens_seen_in_batch.update(unique_tokens.tolist())
+
+        # Call parent's training_step
+        return super().training_step(model, inputs)
+
+    def _apply_selective_weight_decay(self):
+        """
+        Apply decoupled weight decay (AdamW-style) to embeddings of tokens that appeared in the batch.
+        Called after optimizer.step() but before optimizer.zero_grad().
+        """
+        if not self.use_selective_weight_decay or self.tokens_seen_in_batch is None:
+            return
+
+        # Get the current learning rate (after warmup/decay schedule)
+        lr = self.optimizer.param_groups[0]["lr"]
+        wd = self.args.selective_weight_decay
+
+        # Apply weight decay: weight *= (1 - lr * wd)
+        decay_factor = 1.0 - lr * wd
+
+        # Access embedding layer
+        model = self.accelerator.unwrap_model(self.model)
+        embed_weight = model.model.embed_tokens.weight
+
+        # Apply decay only to tokens that appeared in the batch
+        with torch.no_grad():
+            for token_id in self.tokens_seen_in_batch:
+                if token_id < embed_weight.size(0):  # Safety check
+                    embed_weight[token_id] *= decay_factor
+
+        # Reset token tracking for next gradient accumulation window
+        self.tokens_seen_in_batch = None
+
+    def optimizer_step(self, *args, **kwargs):
+        """
+        Override optimizer_step to apply selective weight decay after the optimizer step.
+        """
+        # Call parent's optimizer_step (which calls optimizer.step())
+        result = super().optimizer_step(*args, **kwargs)
+
+        # Apply selective weight decay after optimizer.step() but before zero_grad()
+        if self.use_selective_weight_decay:
+            self._apply_selective_weight_decay()
+
+        return result
 
     def _remove_optimizer_states_from_previous_checkpoints(self, current_checkpoint_dir: Path) -> None:
         """Remove optimizer.pt and scheduler.pt from all checkpoint dirs except the current one."""

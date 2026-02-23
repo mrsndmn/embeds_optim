@@ -210,6 +210,83 @@ def random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu() -> list[di
     return configs
 
 
+def selective_embeddings_weight_decay_experiments() -> list[dict]:
+    """Selective embeddings weight decay: Llama 1B, random reinit, 4 GPU, 50k steps, seq_len=2048.
+
+    Test whether selective weight decay applied only to embeddings of tokens that appear in the
+    current training batch enables better recovery from random embedding reinitialization.
+
+    With num_gpus=4, per_device_train_batch_size=4:
+      gradient_accumulation_steps = 64 / (4 * 4) = 4 → total_batch_size = 4*4*4 = 64 sequences
+
+    10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
+
+    Jobs:
+      1: selective_weight_decay = 0.01
+      2: selective_weight_decay = 0.1
+
+    Maps to Jobs 37-38 in experiment plan.
+    """
+    experiment_group = "selective-embeddings-weight-decay"
+    experiment_slug = "selective_embeddings_weight_decay"
+    num_gpus = 4
+    instance_type = "a100.4gpu"
+    per_device_train_batch_size = 4   # recommended for 1B
+    gradient_accumulation_steps = 4   # total_batch_size = 4*4*4 = 64 sequences × 2048 = ~131k tokens
+    max_sequence_length = 2048
+    max_steps = 50000
+    warmup_steps = 1000
+    save_steps = 5000                 # 10 checkpoints over 50k steps
+    limit_dataset_items = 0           # no limit
+    model_checkpoint = BASELINE_MODELS[0]  # Llama 1B
+    model_slug = model_checkpoint.split("/")[-1]
+
+    variants = [
+        (
+            "ft_reinit_emb_selective_wd_0.01",
+            "random reinit embeds, selective WD=0.01, 128k-tok",
+            "embeddings_reinit_selective_wd",
+            ["--selective_weight_decay 0.01"],
+        ),
+        (
+            "ft_reinit_emb_selective_wd_0.1",
+            "random reinit embeds, selective WD=0.1, 128k-tok",
+            "embeddings_reinit_selective_wd",
+            ["--selective_weight_decay 0.1"],
+        ),
+    ]
+
+    configs = []
+    for description_short, description, optimized_params, extra_args in variants:
+        args_parts = [
+            f"--model_checkpoint {model_checkpoint}",
+            f"--limit_dataset_items {limit_dataset_items}",
+            f"--gradient_accumulation_steps {gradient_accumulation_steps}",
+            f"--per_device_train_batch_size {per_device_train_batch_size}",
+            f"--max_sequence_length {max_sequence_length}",
+            f"--max_steps {max_steps}",
+            f"--warmup_steps {warmup_steps}",
+            f"--save_steps {save_steps}",
+            f"--optimized_params {optimized_params}",
+        ] + extra_args
+        args_for_hash = " ".join(args_parts).strip()
+        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+        output_dir = os.path.join(
+            f"artifacts/experiments_in_progress/{experiment_group}",
+            f"{model_slug}_{description_short}_{cmd_hash}",
+        )
+        configs.append({
+            "args": args_for_hash,
+            "output_dir": output_dir,
+            "description": f"{description} ({model_slug})",
+            "cmd_hash": cmd_hash,
+            "instance_type": instance_type,
+            "experiment_slug": experiment_slug,
+            "num_gpus": num_gpus,
+        })
+    return configs
+
+
 def build_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch training jobs over a configurable grid.")
 
@@ -311,6 +388,7 @@ if __name__ == "__main__":
     experiment_configs = [
         *random_reinit_embeddings_low_dim_ablation_128k_experiments(),
         *random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu(),
+        *selective_embeddings_weight_decay_experiments(),
     ]
 
 

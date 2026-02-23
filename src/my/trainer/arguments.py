@@ -8,6 +8,7 @@ AVAILABLE_OPTIMIZED_PARAMS = [
     "lora",
     "embeddings",
     "embeddings_reinit",
+    "embeddings_reinit_selective_wd",
     "lm_head",
     "embeddings_lm_head",
     "embeddings_linear_projection",
@@ -87,6 +88,17 @@ class MyTrainingArguments(TrainingArguments):
                 "'normal_1e-5' (normal, mean=0, std=1e-5), "
                 "'zeros' (zero-initialised weights and bias). "
                 "Only used when optimized_params=='embeddings_linear_projection'."
+            )
+        },
+    )
+    selective_weight_decay: float = field(
+        default=0.0,
+        metadata={
+            "help": (
+                "Selective weight decay strength for embeddings. "
+                "Applied only to embeddings of tokens that appear in the current batch. "
+                "Only used when optimized_params=='embeddings_reinit_selective_wd'. "
+                "Typical values: 0.01, 0.1."
             )
         },
     )
