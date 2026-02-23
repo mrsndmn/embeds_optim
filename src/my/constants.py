@@ -9,7 +9,7 @@ BASELINE_MODELS = (
 PPL_BENCHMARKS = (
     'arc',
     'hellaswag',
-    'winogrande',
+    # 'winogrande',
 )
 
 # Generative Benchmarks
@@ -17,7 +17,7 @@ GEN_BENCHMARKS = (
     'mmlu_pro',
     'mmlu',
     'gsm8k',
-    'piqa',
+    # 'piqa',
     'openbookqa',
 )
 
