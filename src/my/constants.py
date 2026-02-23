@@ -9,12 +9,16 @@ BASELINE_MODELS = (
 PPL_BENCHMARKS = (
     'arc',
     'hellaswag',
+    'winogrande',
+    'piqa',
+    'openbookqa',
 )
 
 # Generative Benchmarks
 GEN_BENCHMARKS = (
     'mmlu_pro',
     'mmlu',
+    'gsm8k',
 )
 
 ALL_BENCHMARKS = (
@@ -31,13 +35,19 @@ BENCHMARK_GROUPS = MappingProxyType({
 BENCHMARK_TO_EVAL_BATCH_SIZE = MappingProxyType({
     "arc": 256,
     "hellaswag": 512,
+    "winogrande": 256,
+    "piqa": 256,
+    "openbookqa": 256,
+    # Generative
     "mmlu_pro": 256,
     "mmlu": 256,
+    "gsm8k": 256,
 })
 
 BENCHMARK_TO_MAX_NEW_TOKENS = MappingProxyType({
     "mmlu_pro": 128,
     "mmlu": 128,
+    "gsm8k": 128,
 })
 
 def is_generative_bench(benchmark_name):

@@ -289,7 +289,7 @@ async def async_main() -> None:
     logger.info("  timeout:    %ds", args.job_timeout)
     logger.info("  retries:    %d", args.max_retries)
 
-    if args.experiment_changes:
+    if args.experiment_changes or args.start_from is not None:
         logger.info("\n\nChanges:    %s", args.experiment_changes)
 
         ctx = PipelineContext(
