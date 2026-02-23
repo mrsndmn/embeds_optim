@@ -221,11 +221,16 @@ class MyTrainer(Trainer):
         model = self.accelerator.unwrap_model(self.model)
         embed_weight = model.model.embed_tokens.weight
 
-        # Apply decay only to tokens that appeared in the batch
+        # Apply decay only to tokens that appeared in the batch (vectorized)
         with torch.no_grad():
-            for token_id in self.tokens_seen_in_batch:
-                if token_id < embed_weight.size(0):  # Safety check
-                    embed_weight[token_id] *= decay_factor
+            indices = torch.tensor(
+                list(self.tokens_seen_in_batch),
+                device=embed_weight.device,
+                dtype=torch.long,
+            )
+            mask = indices < embed_weight.size(0)
+            if mask.any():
+                embed_weight[indices[mask]] *= decay_factor
 
         # Reset token tracking for next gradient accumulation window
         self.tokens_seen_in_batch = None
