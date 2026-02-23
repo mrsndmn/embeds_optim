@@ -1049,13 +1049,13 @@ Below is the experiment plan. Implement all required code changes.
 
 1. Read the plan's **Code changes** section to know which files to modify.
 2. Read the relevant source files before editing.
-3. Implement changes in `src/my/` (models, trainer, etc.) as specified.
+3. Implement changes in `src/my/` (models, trainer, etc.) as specified. Consider implementation efficiency: avoid for loops in training code and use vectorized operations where possible.
 4. Add the experiment config to `scripts/jobs/run_training.py`:
    - Add a function (e.g. `{experiment_slug.replace("-", "_")}_experiments()`) that returns
      a list of experiment_config dicts.
    - Append a call to it in the `experiment_configs` list.
 5. After all changes, commit: `git add -A && git commit -m "feat: implement {experiment_slug}"`.
-6. Print a summary of all files changed.
+6. Print a short summary of all files changed.
 """
         try:
             response, final_output = await self.open_session(
@@ -1123,8 +1123,9 @@ Below is the experiment plan. Implement all required code changes.
    - Are there any bugs, style issues, or missing pieces?
    - Is the experiment config in `run_training.py` correct?
    - Are batch sizes, gradient accumulation, and GPU counts consistent?
+   - Check implementation efficiency: avoid for loops in training code and use vectorized operations where possible.
 4. If issues are found, fix them and commit.
-5. Print a review summary: approved / changes made / blockers.
+5. Print a short review summary: approved / changes made / blockers.
 """
         try:
             response, final_output = await self.open_session(
@@ -1160,7 +1161,7 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
    **Results** and **Conclusions** sections with actual numbers.
 4. Commit the updated plan: `git add {experiment_plan_path} && git commit -m "results: update {experiment_slug}"`.
 5. Suggest next steps (hyper-parameter changes, new experiments, further evaluation).
-6. Print a concise summary with your findings and recommendations. Format tables using Markdown with space padding for alignment.
+6. Print a short summary with your findings and recommendations. Format tables using Markdown with space padding for alignment.
 """
         try:
             response, final_output = await self.open_session(

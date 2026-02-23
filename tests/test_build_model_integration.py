@@ -251,6 +251,7 @@ class TestAvailableOptimizedParams:
             "lora",
             "embeddings",
             "embeddings_reinit",
+            "embeddings_reinit_selective_wd",
             "lm_head",
             "embeddings_lm_head",
             "embeddings_linear_projection",
@@ -274,7 +275,7 @@ class TestAvailableOptimizedParams:
             if "embedding" in mode.lower()
         ]
 
-        # Should have 5 embedding-related modes
-        assert len(embedding_modes) == 5, (
-            f"Expected 5 embedding modes, got {len(embedding_modes)}: {embedding_modes}"
+        # Should have 6 embedding-related modes
+        assert len(embedding_modes) == 6, (
+            f"Expected 6 embedding modes, got {len(embedding_modes)}: {embedding_modes}"
         )
