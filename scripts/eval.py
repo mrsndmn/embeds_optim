@@ -2,6 +2,7 @@
 """Run LightEval benchmarks for one or more model checkpoints and save results per benchmark."""
 
 import argparse
+import dataclasses
 import fcntl
 import json
 import numbers
@@ -16,10 +17,91 @@ from transformers import AutoModelForCausalLM
 from my.models.llama.modeling_llama import MyLlamaForCausalLM  # noqa: F401 - register with AutoModelForCausalLM
 
 from lighteval.logging.evaluation_tracker import EvaluationTracker
+from lighteval.models.model_output import ModelResponse
 from lighteval.models.transformers.transformers_model import TransformersModel, TransformersModelConfig
 from lighteval.pipeline import ParallelismManager, Pipeline, PipelineParameters
+from lighteval.tasks.lighteval_task import LightevalTask
+from lighteval.utils import cache_management as lighteval_cache_management
 
 from my.constants import BENCHMARK_GROUPS, BENCHMARK_TO_EVAL_BATCH_SIZE, BENCHMARK_TO_MAX_NEW_TOKENS, is_generative_bench
+
+# Valid ModelResponse field names; parquet/pandas can produce dicts with int keys (e.g. 1517) that must be dropped
+_MODEL_RESPONSE_FIELDS = {f.name for f in dataclasses.fields(ModelResponse)}
+
+# ---------------------------------------------------------------------------
+# Root cause of duplicate sample_id in lighteval cache (PIQA and any multi-split task)
+# ---------------------------------------------------------------------------
+# Why doc.id is duplicated (lighteval bug):
+#   In lighteval/tasks/lighteval_task.py, _get_docs_from_split() does:
+#     for split in splits:  # e.g. ["validation", "test"] for PIQA
+#       for ix, item in enumerate(self.dataset[split]):
+#         doc.id = str(ix)   # <-- ix is index WITHIN split, not global
+#   So validation row 1517 and test row 1517 both get doc.id = "1517". With
+#   evaluation_splits=["validation", "test"] (see piqa.py), we get two different
+#   docs (different content) with the same id.
+#
+# Downstream:
+# 1) cache_samples() does all_samples = existing_data + new_data and never
+#    deduplicates; (sample_id, sampling_method) filter uses a set so both 1517
+#    rows pass as "new" and both get written.
+# 2) get_samples_from_cache() uses .set_index("sample_id") and .loc[doc.id];
+#    with duplicate index, .loc returns a DataFrame and _load_sample breaks.
+#
+# We patch _load_sample (read path) and cache_samples (write path) to tolerate
+# and prevent duplicates.
+
+
+def _patched_load_sample(self, sample):
+    """Load a sample from cache: handle duplicate sample_id (take one row), filter to valid fields, convert arrays to lists."""
+    import pandas as pd
+    # Duplicate sample_id in cache -> .loc[doc.id] returns a DataFrame; take a single row (last = most recent)
+    if isinstance(sample, pd.DataFrame):
+        sample = sample.iloc[-1]
+    if isinstance(sample, pd.core.series.Series):
+        sample = json.loads(sample.to_json())
+    raw = sample["sample"]
+    if isinstance(raw, dict):
+        raw = {k: v for k, v in raw.items() if str(k) in _MODEL_RESPONSE_FIELDS}
+        # ModelResponse expects lists; parquet/pandas often give numpy arrays
+        raw = _dict_arrays_to_lists(raw)
+    return ModelResponse(**raw)
+
+
+def _dict_arrays_to_lists(obj):
+    """Recursively convert numpy arrays in a dict to lists (for ModelResponse from cache)."""
+    import numpy as np
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, dict):
+        return {k: _dict_arrays_to_lists(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_dict_arrays_to_lists(x) for x in obj]
+    return obj
+
+
+def _patched_cache_samples(self, docs, results, task_ids, sampling_method):
+    """Wrap lighteval cache_samples then deduplicate parquet by sample_id (last wins)."""
+    from datasets import Dataset, load_dataset
+
+    lighteval_cache_management.SampleCache._original_cache_samples(
+        self, docs, results, task_ids, sampling_method
+    )
+    for task_id in task_ids:
+        if task_id.sampling_method != sampling_method:
+            continue
+        cache_file = self.get_cache_path(task_id)
+        if not cache_file.exists():
+            continue
+        try:
+            dataset = load_dataset("parquet", data_files=str(cache_file), split="train")
+            data = dataset.to_list()
+            by_id = {row["sample_id"]: row for row in data}
+            if len(by_id) < len(data):
+                Dataset.from_list(list(by_id.values())).to_parquet(str(cache_file))
+                self.existing_indices[task_id] = list(by_id.keys())
+        except Exception:
+            pass
+
 
 class NoopEvaluationTracker(EvaluationTracker):
     def __init__(self, *args, **kwargs):
@@ -97,7 +179,25 @@ def _discover_checkpoints(root: Path, model_filter=None) -> list[Path]:
     return sorted(checkpoints)
 
 
+def _apply_test_split_only():
+    """Force all LightevalTask instances to use only the 'test' split (avoids validation + duplicate doc.id)."""
+    _orig_init = LightevalTask.__init__
+
+    def _init_with_test_split_only(self, config):
+        _orig_init(self, config)
+        if "test" in self.evaluation_split:
+            self.evaluation_split = ["test"]
+
+    LightevalTask.__init__ = _init_with_test_split_only
+
+
 def main() -> None:
+    # Patch lighteval cache: load (handle duplicates + invalid keys), write (dedupe by sample_id)
+    lighteval_cache_management.SampleCache._load_sample = _patched_load_sample
+    lighteval_cache_management.SampleCache._original_cache_samples = (
+        lighteval_cache_management.SampleCache.cache_samples
+    )
+    lighteval_cache_management.SampleCache.cache_samples = _patched_cache_samples
 
     import ssl
     ssl._create_default_https_context = ssl._create_unverified_context
@@ -164,7 +264,15 @@ def main() -> None:
         default="text",
         help="In --dry mode only: output format. json prints only expected_evaluations count to stdout.",
     )
+    parser.add_argument(
+        "--test-split-only",
+        default=True,
+        help="Use only the 'test' dataset split for all benchmarks (overrides task defaults like validation+test).",
+    )
     args = parser.parse_args()
+    if args.test_split_only:
+        _apply_test_split_only()
+        print("Using test split only for all benchmarks.")
     benchmark_group = BENCHMARK_GROUPS[args.benchmark_group]
     force = args.force
 
@@ -245,9 +353,13 @@ def main() -> None:
                 assert max_new_tokens is not None, "Max new tokens is required for generative benchmarks!"
 
             print(benchmark, "batch_size", batch_size, "max_new_tokens", max_new_tokens)
+            # Use a cache dir per checkpoint to avoid corrupted/incompatible global lighteval cache
+            # (e.g. TypeError: ModelResponse() got multiple values for keyword argument '1517')
+            cache_dir = str(model_checkpoint / ".lighteval_cache")
             config = TransformersModelConfig(
                 model_name=str(model_checkpoint),
                 batch_size=batch_size,
+                cache_dir=cache_dir,
                 generation_parameters={
                     'max_new_tokens': max_new_tokens,
                 }
