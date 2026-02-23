@@ -181,9 +181,14 @@ class MyTrainer(Trainer):
 
         return (loss, outputs) if return_outputs else loss
 
-    def training_step(self, model: nn.Module, inputs: dict[str, torch.Tensor | Any]) -> torch.Tensor:
+    def training_step(self, model: nn.Module, inputs: dict[str, torch.Tensor | Any], num_items_in_batch: torch.Tensor | None = None) -> torch.Tensor:
         """
         Override training_step to track tokens seen in the batch for selective weight decay.
+
+        Args:
+            model: The model to train
+            inputs: The input batch
+            num_items_in_batch: Number of items in the batch (for gradient accumulation)
         """
         # Track tokens if selective weight decay is enabled
         if self.use_selective_weight_decay and "input_ids" in inputs:
@@ -200,7 +205,7 @@ class MyTrainer(Trainer):
                 self.tokens_seen_in_batch.update(unique_tokens.tolist())
 
         # Call parent's training_step
-        return super().training_step(model, inputs)
+        return super().training_step(model, inputs, num_items_in_batch)
 
     def _apply_selective_weight_decay(self):
         """
