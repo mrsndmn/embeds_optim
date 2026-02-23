@@ -268,6 +268,7 @@ def selective_embeddings_weight_decay_experiments() -> list[dict]:
             f"--warmup_steps {warmup_steps}",
             f"--save_steps {save_steps}",
             f"--optimized_params {optimized_params}",
+            f"--weight_decay 0.0",  # Disable optimizer weight decay; selective WD applied manually
         ] + extra_args
         args_for_hash = " ".join(args_parts).strip()
         cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]

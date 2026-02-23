@@ -1095,7 +1095,7 @@ Below is the experiment plan. Implement all required code changes.
    PYTHONPATH=./src python scripts/jobs/run_evaluation.py --dry
    ```
 6. If any step fails, fix the code or tests and re-run. Commit fixes (including new tests).
-7. Print a test summary: what passed, what failed, what was fixed, and which tests were added.
+7. Print a short message summary: what passed, what failed, what was fixed, and which tests were added.
 """
         try:
             response, final_output = await self.open_session(
