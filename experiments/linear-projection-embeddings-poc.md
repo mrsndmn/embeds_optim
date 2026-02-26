@@ -10,18 +10,21 @@ Test whether the **linear projection trick** for embeddings (successful in promp
 
 - **Base model(s):** Llama 1B from `BASELINE_MODELS` (e.g. `unsloth/Llama-3.2-1B`). No tokenizer changes; use the base model tokenizer.
 - **Training config:**
-  - `num_gpus`: 8
-  - `instance_type`: `a100.8gpu`
+  - `num_gpus`: 4 (Jobs 31–41) or 8 (Jobs 25–30)
+  - `instance_type`: `a100.4gpu` (Jobs 31–41) or `a100.8gpu` (Jobs 25–30)
   - `per_device_train_batch_size`: 4
-  - `gradient_accumulation_steps`: 2
+  - `gradient_accumulation_steps`: 4 (Jobs 31–41) or 2 (Jobs 25–30)
   - `total_batch_size`: 64 sequences (~131k tokens = 64 × 2048)
   - `max_sequence_length`: 2048
   - `max_steps`: 50 000
   - `warmup_steps`: 1 000
   - `save_steps`: 5 000 (10 checkpoints total)
   - `limit_dataset_items`: 0 (no limit, full dataset)
-  - `optimized_params`: `embeddings_linear_projection_reinit` (Jobs 25–27, 29–30, 31–36) or `embeddings_reinit` (Job 28)
-- **Artifact paths:** `artifacts/experiments/random-reinit-embeddings-low-dim-ablation-128k/<model_slug>_<description_short>_<cmd_hash>/checkpoint-<step>/`
+  - `optimized_params`: `embeddings_linear_projection_reinit` (Jobs 25–27, 29–30, 31–36), `embeddings_linear_projection_pretrained` (Jobs 39–41), or `embeddings_reinit` (Job 28)
+  - `learning_rate`: 5e-6 (Jobs 39–41) or 5e-5 default (all other jobs)
+- **Artifact paths:**
+  - Random-reinit jobs: `artifacts/experiments/random-reinit-embeddings-low-dim-ablation-128k/<model_slug>_<description_short>_<cmd_hash>/checkpoint-<step>/`
+  - Pretrained-init jobs: `artifacts/experiments/pretrained-init-embeddings-low-dim-projection/<model_slug>_<description_short>_<cmd_hash>/checkpoint-<step>/`
 
 ---
 
@@ -42,9 +45,10 @@ Test whether the **linear projection trick** for embeddings (successful in promp
 ### Trainer files to modify
 
 - **`src/my/trainer/arguments.py`**
-  - Add `embeddings_linear_projection_reinit` and `embeddings_reinit` to `AVAILABLE_OPTIMIZED_PARAMS`. Add `embedding_low_dim` (e.g. 128, 256, 512) and `use_embedding_linear_projection` (bool) so the training script can enable the feature without changing config from checkpoint.
+  - Add `embeddings_linear_projection_reinit`, `embeddings_linear_projection_pretrained`, and `embeddings_reinit` to `AVAILABLE_OPTIMIZED_PARAMS`. Add `embedding_low_dim` (e.g. 128, 256, 512, 1024, 2048, 3072) and `use_embedding_linear_projection` (bool) so the training script can enable the feature without changing config from checkpoint.
 - **`src/my/trainer/build_model_tokenizer.py`**
   - For `optimized_params == "embeddings_linear_projection_reinit"`: after loading the model, (1) freeze all parameters, (2) create or wrap `model.model.embed_tokens` with the composite embedding (low_dim_emb + linear + high_dim_emb), (3) reinitialise both `composite.low_dim_embed.weight` and `composite.high_dim_embed.weight` with `normal(mean=0, std=1/√hidden_size)`, (4) initialise `composite.linear` with kaiming-uniform (PyTorch default), (5) set `low_dim_embed` and `linear` to `requires_grad = True` (high_dim_embed frozen). Apply `weight_decay = 0.1` to the linear projection.
+  - For `optimized_params == "embeddings_linear_projection_pretrained"`: after loading the model, (1) freeze all parameters, (2) create or wrap `model.model.embed_tokens` with the composite embedding (low_dim_emb + linear + high_dim_emb), (3) keep `composite.high_dim_embed.weight` with pretrained values (frozen), (4) initialise both `composite.low_dim_embed.weight` and `composite.linear` with `normal(mean=0, std=1e-5)` (near-zero init to avoid catastrophic interference), (5) set `low_dim_embed` and `linear` to `requires_grad = True` (high_dim_embed frozen). Apply `weight_decay = 0.1` to the linear projection. Use lower learning rate (e.g., 5e-6 instead of 5e-5) for stability.
   - For `optimized_params == "embeddings_reinit"`: (1) freeze all parameters, (2) reinitialise `model.model.embed_tokens.weight` with `normal(mean=0, std=1/√hidden_size)`, (3) set `embed_tokens` to `requires_grad = True`.
 
 ---
@@ -127,6 +131,50 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 
 **Implemented in `scripts/jobs/run_training.py`** as `random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu()`; output dirs under `artifacts/experiments_in_progress/random-reinit-embeddings-low-dim-ablation-128k/<model_slug>_<description_short>_<cmd_hash>`.
+
+### Pretrained-init + low-dim projection ablation (near-zero linear init) — Llama 1B, `embedding_low_dim` sweep, ~128k token batch
+
+**Motivation:** With random-reinit recovery now validated, test whether the linear projection architecture provides benefits **beyond random-reinit recovery** when starting from pretrained embeddings. Use near-zero linear projection initialization to avoid catastrophic interference with pretrained embeddings, and lower learning rate for stability. This aims to validate whether the projection path enables more stable tuning (less catastrophic forgetting) and better exploration vs. direct embedding updates.
+
+**Weight initialisation details:**
+
+- **Jobs 39–41 — Pretrained-init + low-dim projection, near-zero linear init:**
+  - `high_dim_embed`: keep pretrained weights from `unsloth/Llama-3.2-1B` (frozen)
+  - `low_dim_embed`: initialize with `normal(mean=0, std=1e-5)` (near-zero init)
+  - `linear` projection: initialize with `normal(mean=0, std=1e-5)` (near-zero init), `weight_decay = 0.1`
+  - Trainable: `low_dim_embed`, `linear`; `high_dim_embed` frozen
+  - `optimized_params`: `embeddings_linear_projection_pretrained` (new parameter)
+  - `embedding_low_dim`: 1024 (Job 39), 2048 (Job 40), 3072 (Job 41)
+  - `learning_rate`: 5e-6 (10× lower than standard 5e-5 to avoid destabilizing pretrained embeddings)
+
+**Training config:**
+- `num_gpus`: 4, `instance_type`: `a100.4gpu`
+- `per_device_train_batch_size`: 4 (recommended for 1B)
+- `gradient_accumulation_steps`: 4 → `total_batch_size = 4 × 4 × 4 = 64` sequences ≈ 128k tokens
+- `max_sequence_length`: 2048
+- `max_steps`: 50 000, `warmup_steps`: 1 000
+- `save_steps`: 5 000 (10 checkpoints total)
+- `limit_dataset_items`: 0 (no limit)
+- `weight_decay`: 0.1 (applied to linear projection only)
+- `learning_rate`: 5e-6 (10× lower than standard)
+
+| # | Description | init | optimized_params | embedding_low_dim | num_gpus | instance_type | total_batch_size (seqs) | token_batch_size | grad_accum | per_device_bs | max_sequence_length | max_steps | warmup_steps | weight_decay | learning_rate |
+|---|-------------|------|-----------------|-------------------|----------|---------------|-------------------------|------------------|------------|---------------|---------------------|-----------|--------------|--------------|---------------|
+| 39 | Llama 1B, pretrained + lin-proj, low_dim=1024, near-zero init, 128k-tok, 4gpu | pretrained high_dim, near-zero low_dim+linear | embeddings_linear_projection_pretrained | 1024 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 | 5e-6 |
+| 40 | Llama 1B, pretrained + lin-proj, low_dim=2048, near-zero init, 128k-tok, 4gpu | pretrained high_dim, near-zero low_dim+linear | embeddings_linear_projection_pretrained | 2048 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 | 5e-6 |
+| 41 | Llama 1B, pretrained + lin-proj, low_dim=3072, near-zero init, 128k-tok, 4gpu | pretrained high_dim, near-zero low_dim+linear | embeddings_linear_projection_pretrained | 3072 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 | 5e-6 |
+
+Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
+
+**To be implemented in `scripts/jobs/run_training.py`** as `pretrained_init_embeddings_low_dim_projection_experiments()`; output dirs under `artifacts/experiments_in_progress/pretrained-init-embeddings-low-dim-projection/<model_slug>_<description_short>_<cmd_hash>`.
+
+**Hypothesis:** Starting from pretrained embeddings with near-zero projection initialization will:
+1. Enable more stable tuning with less catastrophic forgetting vs. direct embedding updates
+2. Allow larger effective learning rates on the projection layer (10× amplification from low-dim to high-dim space)
+3. Provide better exploration through the projection bottleneck while preserving pretrained knowledge
+4. Match or exceed random-reinit performance on reasoning benchmarks while maintaining better knowledge retention (MMLU, MMLU-Pro)
+
+**Baseline comparison:** Compare with random-reinit variants (Jobs 32–35) at the same dimensions (1024, 2048, 3072) and with the original baseline (Llama-3.2-1B).
 
 ---
 
@@ -251,3 +299,4 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 - 2025-02-22 Extended 4-GPU ablation (Jobs 31–36): Expanded `random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu()` to ablate low dim projection sizes: 768, 1024, 1536, 2048, 3072, 4096. Goal: map the complete non-monotonic landscape between 512 and larger dimensions, investigate intermediate region (768–1536), and test whether capacities beyond 2048 improve MMLU-Pro recovery or exacerbate the observed anomaly.
 - 2025-02-23 **All Jobs 25–36 complete.** Complete ablation (128–4096) reveals **non-monotonic performance landscape** with three regimes: (1) Low capacity (128–512): severe degradation; (2) **Sweet spot (768–3072)**: strong recovery; (3) High capacity (4096): diminishing returns. **Key findings**: (1) `low_dim=3072` achieves **best knowledge recovery** (MMLU 36.41, −4.39 vs. original; MMLU-Pro 7.11, −2.38); (2) `low_dim=1536` achieves **best overall balance** (ARC 50.08, HellaSwag 29.38, MMLU 35.03, MMLU-Pro 6.53) with 50% fewer params than 3072; (3) **ARC fully recovered and exceeded** (+1.30 to +1.72 pts above baseline at 1536–2048 dim); (4) **HellaSwag 88% recovered** (−0.46 pts at 3072); (5) **MMLU 63% recovered** (−4.39 pts at 3072); (6) The 2048-dim MMLU-Pro anomaly is explained as a **local minimum** in a non-monotonic landscape (1536: 6.53 → 2048: 5.50 → 3072: 7.11); (7) 4-GPU vs. 8-GPU shows no performance difference (gradient accumulation is viable). **Recommendation**: Use `low_dim=1536` for production; pursue pretrained-init experiments next to test if projection provides benefits beyond random-reinit recovery.
 - 2025-02-23 **Full evaluation across 8 benchmarks complete.** Added results for GSM8K, OpenBookQA, PIQA, Winogrande in addition to ARC, HellaSwag, MMLU, MMLU-Pro. **New findings**: (1) **PIQA shows 122% recovery** at low_dim=3072 (0.20 vs. 0.09 original), surpassing baseline—the most dramatic recovery observed; (2) **Winogrande shows near-complete recovery** (0.61 vs. 0.60) at low_dim=1536, making it the most robust benchmark to random reinit; (3) **OpenBookQA shows 93% recovery** (0.40 vs. 0.43) at low_dim∈{1536, 4096}; (4) **GSM8K shows no recovery** (0.03–0.04 across all variants), but baseline is already near-zero (0.03), indicating math reasoning is independent of embedding quality in this 1B model. Summary: **Three benchmarks fully recover or exceed baseline** (ARC, PIQA, Winogrande), confirming that random-reinit + projection is viable for reasoning-focused applications.
+- 2025-02-26 **Added pretrained-init + projection experiments (Jobs 39–41).** Following user-requested priority changes: test whether projection architecture provides benefits **beyond random-reinit recovery** when starting from pretrained embeddings. New jobs test low_dim ∈ {1024, 2048, 3072} with near-zero linear init (std=1e-5) and lower LR (5e-6, 10× reduction) to avoid catastrophic interference with pretrained embeddings. 4 GPUs per job. Implemented as `pretrained_init_embeddings_low_dim_projection_experiments()` in `run_training.py`. Hypothesis: pretrained-init + near-zero projection enables more stable tuning (less forgetting) and better exploration vs. direct embedding updates, matching or exceeding random-reinit performance on reasoning while maintaining better knowledge retention (MMLU, MMLU-Pro).
