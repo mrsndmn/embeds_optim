@@ -256,6 +256,7 @@ class TestAvailableOptimizedParams:
             "embeddings_lm_head",
             "embeddings_linear_projection",
             "embeddings_linear_projection_reinit",
+            "embeddings_linear_projection_pretrained",
         }
 
         actual_modes = set(AVAILABLE_OPTIMIZED_PARAMS)
@@ -275,7 +276,7 @@ class TestAvailableOptimizedParams:
             if "embedding" in mode.lower()
         ]
 
-        # Should have 6 embedding-related modes
-        assert len(embedding_modes) == 6, (
-            f"Expected 6 embedding modes, got {len(embedding_modes)}: {embedding_modes}"
+        # Should have 7 embedding-related modes
+        assert len(embedding_modes) == 7, (
+            f"Expected 7 embedding modes, got {len(embedding_modes)}: {embedding_modes}"
         )

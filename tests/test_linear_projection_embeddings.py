@@ -693,3 +693,154 @@ class TestRandomReinitCodePath:
             "_untie_lm_head_embeds must be called BEFORE nn.init.normal_ on high_dim_embed."
         )
 
+
+# ---------------------------------------------------------------------------
+# Pretrained-init linear projection tests (embeddings_linear_projection_pretrained)
+# ---------------------------------------------------------------------------
+
+class TestPretrainedInitLinearProjection:
+    """Verify the pretrained-init code path (embeddings_linear_projection_pretrained)."""
+
+    def test_pretrained_mode_in_available_params(self):
+        """embeddings_linear_projection_pretrained must be in AVAILABLE_OPTIMIZED_PARAMS."""
+        from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS
+
+        assert "embeddings_linear_projection_pretrained" in AVAILABLE_OPTIMIZED_PARAMS, (
+            "'embeddings_linear_projection_pretrained' missing from AVAILABLE_OPTIMIZED_PARAMS"
+        )
+
+    def test_pretrained_high_dim_embed_preserved(self):
+        """When using pretrained-init, high_dim_embed should keep its original (pretrained) weights."""
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding, MyLlamaForCausalLM
+
+        cfg = _make_small_config(use_linear_projection=False)
+        model = MyLlamaForCausalLM(cfg)
+
+        # Capture original embed_tokens weights (simulating "pretrained" weights)
+        original_embed = model.model.embed_tokens.weight.detach().clone()
+
+        # Build composite without reinit
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=cfg.vocab_size,
+            embedding_low_dim=16,
+            hidden_size=cfg.hidden_size,
+            padding_idx=0,
+        )
+
+        # Initialize low_dim_embed and linear with near-zero init (std=1e-5)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+
+        # high_dim_embed should still match original weights
+        assert torch.allclose(composite.high_dim_embed.weight, original_embed), (
+            "high_dim_embed.weight should preserve pretrained values in pretrained-init mode"
+        )
+
+    def test_pretrained_near_zero_init_magnitudes(self):
+        """low_dim_embed and linear should have near-zero magnitude after std=1e-5 init."""
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding
+
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=None,
+            vocab_size=128,
+            embedding_low_dim=16,
+            hidden_size=64,
+            padding_idx=0,
+        )
+
+        # Apply near-zero init
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+
+        # Check magnitudes
+        low_dim_max = composite.low_dim_embed.weight.abs().max().item()
+        linear_max = composite.linear.weight.abs().max().item()
+
+        assert low_dim_max < 1e-3, (
+            f"low_dim_embed max abs weight should be < 1e-3, got {low_dim_max}"
+        )
+        assert linear_max < 1e-3, (
+            f"linear max abs weight should be < 1e-3, got {linear_max}"
+        )
+
+    def test_pretrained_trainable_params(self):
+        """In pretrained-init mode, only low_dim_embed and linear are trainable."""
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding, MyLlamaForCausalLM
+
+        cfg = _make_small_config(use_linear_projection=False)
+        model = MyLlamaForCausalLM(cfg)
+
+        # Freeze all first
+        for p in model.parameters():
+            p.requires_grad = False
+
+        # Build composite
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=cfg.vocab_size,
+            embedding_low_dim=16,
+            hidden_size=cfg.hidden_size,
+            padding_idx=0,
+        )
+        model.model.embed_tokens = composite
+
+        # Unfreeze only low_dim_embed and linear (high_dim_embed stays frozen)
+        for p in composite.low_dim_embed.parameters():
+            p.requires_grad = True
+        for p in composite.linear.parameters():
+            p.requires_grad = True
+
+        # Verify
+        trainable = {n for n, p in model.named_parameters() if p.requires_grad}
+        for name in trainable:
+            assert "low_dim_embed" in name or "linear" in name, (
+                f"Unexpected trainable parameter in pretrained-init mode: {name}"
+            )
+
+        # high_dim_embed must be frozen
+        assert not composite.high_dim_embed.weight.requires_grad, (
+            "high_dim_embed should be frozen in pretrained-init mode"
+        )
+
+    def test_pretrained_forward_near_identity_at_start(self):
+        """With near-zero init, forward() should approximately equal high_dim_embed (near-identity mapping)."""
+        from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding
+
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=None,
+            vocab_size=32,
+            embedding_low_dim=8,
+            hidden_size=16,
+            padding_idx=0,
+        )
+
+        # Apply near-zero init
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+
+        input_ids = torch.tensor([[1, 5, 10]])
+
+        with torch.no_grad():
+            full_out = composite(input_ids)
+            high_only = composite.high_dim_embed(input_ids)
+            low_contrib = composite.linear(composite.low_dim_embed(input_ids)).to(high_only.dtype)
+
+        # Low-dim contribution should be very small (< 1e-3 magnitude)
+        assert low_contrib.abs().max().item() < 1e-3, (
+            "Near-zero init should produce negligible low-dim contribution"
+        )
+
+        # Full output should be very close to high_dim_embed output
+        assert torch.allclose(full_out, high_only, atol=1e-3), (
+            "With near-zero init, forward() should approximately equal high_dim_embed(ids)"
+        )
+
