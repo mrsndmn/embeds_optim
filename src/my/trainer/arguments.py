@@ -13,6 +13,7 @@ AVAILABLE_OPTIMIZED_PARAMS = [
     "embeddings_lm_head",
     "embeddings_linear_projection",
     "embeddings_linear_projection_reinit",
+    "embeddings_linear_projection_pretrained",
 ]
 
 @dataclass

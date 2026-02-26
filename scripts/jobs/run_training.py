@@ -199,6 +199,90 @@ def random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu() -> list[di
     return configs
 
 
+def pretrained_init_embeddings_low_dim_projection_experiments() -> list[dict]:
+    """Pretrained-init + low-dim projection ablation (near-zero linear init): Llama 1B, 4 GPU, 50k steps, seq_len=2048.
+
+    Test whether the linear projection architecture provides benefits beyond random-reinit recovery
+    when starting from pretrained embeddings. Use near-zero linear projection initialization to avoid
+    catastrophic interference with pretrained embeddings, and lower learning rate for stability.
+
+    With num_gpus=4, per_device_train_batch_size=4:
+      gradient_accumulation_steps = 64 / (4 * 4) = 4 → total_batch_size = 4*4*4 = 64 sequences
+
+    10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
+
+    Jobs:
+      1–3: embeddings_linear_projection_pretrained, embedding_low_dim ∈ {1024, 2048, 3072}, LR=5e-6, wd=0.1.
+
+    Maps to Jobs 39-41 in experiment plan.
+    """
+    experiment_group = "pretrained-init-embeddings-low-dim-projection"
+    experiment_slug = "pretrained_init_low_dim_projection"
+    num_gpus = 4
+    instance_type = "a100.4gpu"
+    per_device_train_batch_size = 4   # recommended for 1B
+    gradient_accumulation_steps = 4   # total_batch_size = 4*4*4 = 64 sequences × 2048 = ~131k tokens
+    max_sequence_length = 2048
+    max_steps = 50000
+    warmup_steps = 1000
+    save_steps = 5000                 # 10 checkpoints over 50k steps
+    limit_dataset_items = 0           # no limit
+    learning_rate = 5e-6              # 10× lower than standard 5e-5
+    model_checkpoint = BASELINE_MODELS[0]  # Llama 1B
+    model_slug = model_checkpoint.split("/")[-1]
+
+    variants = [
+        (
+            "ft_pretrained_lp_emb_1024",
+            "pretrained + low-dim projection (dim=1024, near-zero init, 128k-tok, 4gpu)",
+            "embeddings_linear_projection_pretrained",
+            ["--embedding_low_dim 1024", "--weight_decay 0.1", f"--learning_rate {learning_rate}"],
+        ),
+        (
+            "ft_pretrained_lp_emb_2048",
+            "pretrained + low-dim projection (dim=2048, near-zero init, 128k-tok, 4gpu)",
+            "embeddings_linear_projection_pretrained",
+            ["--embedding_low_dim 2048", "--weight_decay 0.1", f"--learning_rate {learning_rate}"],
+        ),
+        (
+            "ft_pretrained_lp_emb_3072",
+            "pretrained + low-dim projection (dim=3072, near-zero init, 128k-tok, 4gpu)",
+            "embeddings_linear_projection_pretrained",
+            ["--embedding_low_dim 3072", "--weight_decay 0.1", f"--learning_rate {learning_rate}"],
+        ),
+    ]
+
+    configs = []
+    for description_short, description, optimized_params, extra_args in variants:
+        args_parts = [
+            f"--model_checkpoint {model_checkpoint}",
+            f"--limit_dataset_items {limit_dataset_items}",
+            f"--gradient_accumulation_steps {gradient_accumulation_steps}",
+            f"--per_device_train_batch_size {per_device_train_batch_size}",
+            f"--max_sequence_length {max_sequence_length}",
+            f"--max_steps {max_steps}",
+            f"--warmup_steps {warmup_steps}",
+            f"--save_steps {save_steps}",
+            f"--optimized_params {optimized_params}",
+        ] + extra_args
+        args_for_hash = " ".join(args_parts).strip()
+        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+        output_dir = os.path.join(
+            f"artifacts/experiments_in_progress/{experiment_group}",
+            f"{model_slug}_{description_short}_{cmd_hash}",
+        )
+        configs.append({
+            "args": args_for_hash,
+            "output_dir": output_dir,
+            "description": f"{description} ({model_slug})",
+            "cmd_hash": cmd_hash,
+            "instance_type": instance_type,
+            "experiment_slug": experiment_slug,
+            "num_gpus": num_gpus,
+        })
+    return configs
+
+
 def selective_embeddings_weight_decay_experiments() -> list[dict]:
     """Selective embeddings weight decay: Llama 1B, random reinit, 4 GPU, 50k steps, seq_len=2048.
 
@@ -379,6 +463,7 @@ if __name__ == "__main__":
         *random_reinit_embeddings_low_dim_ablation_128k_experiments(),
         *random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu(),
         *selective_embeddings_weight_decay_experiments(),
+        *pretrained_init_embeddings_low_dim_projection_experiments(),
     ]
 
 
