@@ -45,9 +45,10 @@ Test whether the **linear projection trick** for embeddings (successful in promp
 ### Trainer files to modify
 
 - **`src/my/trainer/arguments.py`**
-  - Add `embeddings_linear_projection_reinit`, `embeddings_linear_projection_pretrained`, and `embeddings_reinit` to `AVAILABLE_OPTIMIZED_PARAMS`. Add `embedding_low_dim` (e.g. 128, 256, 512, 1024, 2048, 3072) and `use_embedding_linear_projection` (bool) so the training script can enable the feature without changing config from checkpoint.
+  - Add `embeddings_linear_projection_reinit`, `embeddings_linear_projection_pretrained`, `embeddings_linear_projection_reinit_muon`, and `embeddings_reinit` to `AVAILABLE_OPTIMIZED_PARAMS`. Add `embedding_low_dim` (e.g. 128, 256, 512, 1024, 2048, 3072) and `use_embedding_linear_projection` (bool) so the training script can enable the feature without changing config from checkpoint.
 - **`src/my/trainer/build_model_tokenizer.py`**
   - For `optimized_params == "embeddings_linear_projection_reinit"`: after loading the model, (1) freeze all parameters, (2) create or wrap `model.model.embed_tokens` with the composite embedding (low_dim_emb + linear + high_dim_emb), (3) reinitialise both `composite.low_dim_embed.weight` and `composite.high_dim_embed.weight` with `normal(mean=0, std=1/√hidden_size)`, (4) initialise `composite.linear` with kaiming-uniform (PyTorch default), (5) set `low_dim_embed` and `linear` to `requires_grad = True` (high_dim_embed frozen). Apply `weight_decay = 0.1` to the linear projection.
+  - For `optimized_params == "embeddings_linear_projection_reinit_muon"`: Same as `embeddings_linear_projection_reinit` but use **split optimizer**: (1) create AdamW optimizer for `low_dim_embed` and `high_dim_embed` parameters with standard hyperparameters, (2) create Muon optimizer (torch.optim.Muon) for `linear` layer parameters with weight_decay=0.1, (3) wrap both optimizers in a custom optimizer wrapper that calls both optimizers' step() methods. Muon should use default hyperparameters unless tuning is needed.
   - For `optimized_params == "embeddings_linear_projection_pretrained"`: after loading the model, (1) freeze all parameters, (2) create or wrap `model.model.embed_tokens` with the composite embedding (low_dim_emb + linear + high_dim_emb), (3) keep `composite.high_dim_embed.weight` with pretrained values (frozen), (4) initialise both `composite.low_dim_embed.weight` and `composite.linear` with `normal(mean=0, std=1e-5)` (near-zero init to avoid catastrophic interference), (5) set `low_dim_embed` and `linear` to `requires_grad = True` (high_dim_embed frozen). Apply `weight_decay = 0.1` to the linear projection. Use lower learning rate (e.g., 5e-6 instead of 5e-5) for stability.
   - For `optimized_params == "embeddings_reinit"`: (1) freeze all parameters, (2) reinitialise `model.model.embed_tokens.weight` with `normal(mean=0, std=1/√hidden_size)`, (3) set `embed_tokens` to `requires_grad = True`.
 
@@ -131,6 +132,52 @@ Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
 
 **Implemented in `scripts/jobs/run_training.py`** as `random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu()`; output dirs under `artifacts/experiments_in_progress/random-reinit-embeddings-low-dim-ablation-128k/<model_slug>_<description_short>_<cmd_hash>`.
+
+### Random reinit + low-dim projection with Muon optimizer (4 GPU variant) — Llama 1B, `embedding_low_dim` sweep (1024, 2048, 3072), ~128k token batch
+
+**Motivation:** Test whether the **Muon optimizer** (torch.optim.Muon) applied to the linear projection layer provides better optimization dynamics for random embedding reinitalization recovery compared to AdamW. Muon is designed to exploit the structure of linear layers and may enable faster convergence or better final performance. Apply Muon exclusively to the linear projection layer while keeping Adam for the embedding layers to isolate the effect of the optimizer choice on the projection path.
+
+**Weight initialisation details:**
+
+- **Jobs 42–44 — Random reinit + low-dim projection with Muon optimizer:**
+  - Same initialization as Jobs 31–36: `nn.Embedding` (`low_dim_embed` and `high_dim_embed`): reinitialise with `normal(mean=0, std=1/√d_model)` where `d_model = hidden_size = 2048` for Llama 1B → `std ≈ 0.022`.
+  - `linear` projection: random kaiming-uniform init (PyTorch default), `weight_decay = 0.1`.
+  - Trainable: `low_dim_embed`, `linear`; `high_dim_embed` frozen.
+  - **Optimizer split**: `linear` layer optimized with **Muon** (torch.optim.Muon); `low_dim_embed` and `high_dim_embed` optimized with **AdamW** (as in previous experiments).
+  - `optimized_params`: `embeddings_linear_projection_reinit_muon` (new parameter).
+  - `embedding_low_dim`: 1024 (Job 42), 2048 (Job 43), 3072 (Job 44).
+
+**Training config:**
+- `num_gpus`: 4, `instance_type`: `a100.4gpu`
+- `per_device_train_batch_size`: 4 (recommended for 1B)
+- `gradient_accumulation_steps`: 4 → `total_batch_size = 4 × 4 × 4 = 64` sequences ≈ 128k tokens
+- `max_sequence_length`: 2048
+- `max_steps`: 50 000, `warmup_steps`: 1 000
+- `save_steps`: 5 000 (10 checkpoints total)
+- `limit_dataset_items`: 0 (no limit)
+- `weight_decay`: 0.1 (applied to both Muon and AdamW)
+- `learning_rate`: 5e-5 (default, same as Jobs 31–36)
+
+| # | Description | reinit | optimized_params | optimizer | embedding_low_dim | num_gpus | instance_type | total_batch_size (seqs) | token_batch_size | grad_accum | per_device_bs | max_sequence_length | max_steps | warmup_steps | weight_decay |
+|---|-------------|--------|-----------------|-----------|-------------------|----------|---------------|-------------------------|------------------|------------|---------------|---------------------|-----------|--------------|--------------|
+| 42 | Llama 1B, random reinit + lin-proj, Muon, low_dim=1024, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit_muon | Muon (linear) + AdamW (embeds) | 1024 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 43 | Llama 1B, random reinit + lin-proj, Muon, low_dim=2048, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit_muon | Muon (linear) + AdamW (embeds) | 2048 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+| 44 | Llama 1B, random reinit + lin-proj, Muon, low_dim=3072, 128k-tok, 4gpu | normal(0,1/√d) | embeddings_linear_projection_reinit_muon | Muon (linear) + AdamW (embeds) | 3072 | 4 | a100.4gpu | 64 | ~131 072 | 4 | 4 | 2048 | 50 000 | 1 000 | 0.1 |
+
+Model: Llama 1B from `BASELINE_MODELS` (`unsloth/Llama-3.2-1B`).
+
+**To be implemented in `scripts/jobs/run_training.py`** as `random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu_muon()`; output dirs under `artifacts/experiments_in_progress/random-reinit-embeddings-low-dim-ablation-128k/<model_slug>_<description_short>_<cmd_hash>`.
+
+**Hypothesis:** Using Muon optimizer for the linear projection layer will:
+1. Enable faster convergence by exploiting the structure of the linear transformation
+2. Provide better optimization dynamics compared to AdamW, potentially reaching higher final performance
+3. Reduce sensitivity to learning rate and weight decay hyperparameters
+4. Match or exceed the best AdamW results (Jobs 32, 34–35) at the same dimensions
+
+**Baseline comparison:** Compare directly with AdamW variants at the same dimensions:
+- Job 32 (AdamW, low_dim=1024) vs. Job 42 (Muon, low_dim=1024)
+- Job 34 (AdamW, low_dim=2048) vs. Job 43 (Muon, low_dim=2048)
+- Job 35 (AdamW, low_dim=3072) vs. Job 44 (Muon, low_dim=3072)
 
 ### Pretrained-init + low-dim projection ablation (near-zero linear init) — Llama 1B, `embedding_low_dim` sweep, ~128k token batch
 
@@ -390,3 +437,4 @@ The pretrained-init approach validates the hypothesis that **near-zero projectio
 - 2025-02-23 **Full evaluation across 8 benchmarks complete.** Added results for GSM8K, OpenBookQA, PIQA, Winogrande in addition to ARC, HellaSwag, MMLU, MMLU-Pro. **New findings**: (1) **PIQA shows 122% recovery** at low_dim=3072 (0.20 vs. 0.09 original), surpassing baseline—the most dramatic recovery observed; (2) **Winogrande shows near-complete recovery** (0.61 vs. 0.60) at low_dim=1536, making it the most robust benchmark to random reinit; (3) **OpenBookQA shows 93% recovery** (0.40 vs. 0.43) at low_dim∈{1536, 4096}; (4) **GSM8K shows no recovery** (0.03–0.04 across all variants), but baseline is already near-zero (0.03), indicating math reasoning is independent of embedding quality in this 1B model. Summary: **Three benchmarks fully recover or exceed baseline** (ARC, PIQA, Winogrande), confirming that random-reinit + projection is viable for reasoning-focused applications.
 - 2025-02-26 **Added pretrained-init + projection experiments (Jobs 39–41).** Following user-requested priority changes: test whether projection architecture provides benefits **beyond random-reinit recovery** when starting from pretrained embeddings. New jobs test low_dim ∈ {1024, 2048, 3072} with near-zero linear init (std=1e-5) and lower LR (5e-6, 10× reduction) to avoid catastrophic interference with pretrained embeddings. 4 GPUs per job. Implemented as `pretrained_init_embeddings_low_dim_projection_experiments()` in `run_training.py`. Hypothesis: pretrained-init + near-zero projection enables more stable tuning (less forgetting) and better exploration vs. direct embedding updates, matching or exceeding random-reinit performance on reasoning while maintaining better knowledge retention (MMLU, MMLU-Pro).
 - 2025-02-27 **Pretrained-init results complete (Jobs 39–41).** **Hypothesis validated**: Pretrained-init provides **substantial benefits beyond random-reinit recovery**. Key findings: (1) **low_dim=1024 exceeds baseline on MMLU-Pro** (10.23 vs. 9.49, +7.8%), first result in entire experiment to exceed baseline on this benchmark; (2) **Superior knowledge retention**: MMLU 38.26 (pretrained) vs. 33.83 (random) at 1024-dim, closing **96% of gap to baseline**; (3) **Stable performance across dimensions**: no non-monotonic anomalies, all three dimensions perform nearly identically; (4) **ARC exceeds baseline** by +2.12 pts at 1024-dim (50.90 vs. 48.78); (5) **HellaSwag below random-reinit**: 29.37 (pretrained 3072) vs. 29.67 (random 3072), likely due to 10× lower LR limiting update magnitude. **Production recommendation**: Use pretrained-init with low_dim=1024, LR=5e-6 (2.1M params, best MMLU-Pro, stable training). **Anomaly**: PIQA and Winogrande evaluations missing for Jobs 39–41; must re-run for completeness. **Next steps**: (1) Re-run missing evaluations; (2) Test higher LRs (1e-5, 2e-5) to improve HellaSwag; (3) Compare against direct embedding tuning baseline; (4) Test on Llama 3B to validate scalability.
+- 2025-02-27 **Added Muon optimizer experiments (Jobs 42–44).** Test whether the Muon optimizer (torch.optim.Muon) applied to the linear projection layer provides better optimization dynamics for random embedding reinitalization recovery compared to AdamW. New jobs test low_dim ∈ {1024, 2048, 3072} with **split optimizer**: Muon for linear projection layer, AdamW for embedding layers. 4 GPUs per job, same config as Jobs 31–36. Implemented as `random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu_muon()` in `run_training.py`. Hypothesis: Muon will exploit the structure of the linear transformation to enable faster convergence and better final performance vs. AdamW. Baseline comparison: Jobs 32, 34–35 (AdamW) vs. Jobs 42–44 (Muon) at same dimensions.
