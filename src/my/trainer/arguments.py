@@ -13,6 +13,7 @@ AVAILABLE_OPTIMIZED_PARAMS = [
     "embeddings_lm_head",
     "embeddings_linear_projection",
     "embeddings_linear_projection_reinit",
+    "embeddings_linear_projection_reinit_muon",
     "embeddings_linear_projection_pretrained",
 ]
 
@@ -80,6 +81,15 @@ class MyTrainingArguments(TrainingArguments):
     model_checkpoint: str = field(default="")
     optimized_params: str = field(default="full")  # see AVAILABLE_OPTIMIZED_PARAMS
     embedding_low_dim: int = field(default=128)
+    use_embedding_linear_projection: bool = field(
+        default=False,
+        metadata={
+            "help": (
+                "If True, use composite embeddings: linear(low_dim_embed(ids)) + high_dim_embed(ids) "
+                "with high_dim frozen. Requires embedding_low_dim to be set."
+            )
+        },
+    )
     embedding_linear_proj_init: str = field(
         default="default",
         metadata={

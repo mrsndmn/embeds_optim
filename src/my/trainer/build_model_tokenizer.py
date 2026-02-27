@@ -174,6 +174,54 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         for p in composite.linear.parameters():
             p.requires_grad = True
 
+    elif optimized_params == "embeddings_linear_projection_reinit_muon":
+        # Same as embeddings_linear_projection_reinit but with split optimizer:
+        # Muon for linear layer, AdamW for embeddings.
+        # low_dim_embed and high_dim_embed: normal(mean=0, std=1/sqrt(hidden_size)).
+        # linear: default kaiming-uniform init (PyTorch default — no override).
+        low_dim = training_args.embedding_low_dim
+
+        config.use_embedding_linear_projection = True
+        config.embedding_low_dim = low_dim
+
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=config.vocab_size,
+            embedding_low_dim=low_dim,
+            hidden_size=config.hidden_size,
+            padding_idx=config.pad_token_id,
+        )
+
+        # Untie lm_head BEFORE reinitialising high_dim_embed, because high_dim_embed
+        # still shares the same weight tensor as lm_head at this point (tied weights).
+        # Cloning first ensures lm_head keeps its pretrained weights while
+        # high_dim_embed is overwritten with random normal values.
+        model.model.embed_tokens = composite
+        _untie_lm_head_embeds(model, config)
+
+        # Reinitialise both embedding tables with normal(mean=0, std=1/sqrt(hidden_size))
+        hidden_size = config.hidden_size
+        std = hidden_size ** -0.5
+        nn.init.normal_(composite.high_dim_embed.weight, mean=0.0, std=std)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=std)
+        print(f"[build_model] embeddings_linear_projection_reinit_muon: reinitialised high_dim_embed and low_dim_embed with normal(0, {std:.6f})")
+        print(f"[build_model] embeddings_linear_projection_reinit_muon: linear projection uses default kaiming-uniform init")
+        print(f"[build_model] embeddings_linear_projection_reinit_muon: will use split optimizer (Muon for linear, AdamW for embeddings)")
+
+        freeze_model(model)
+        for p in composite.low_dim_embed.parameters():
+            p.requires_grad = True
+        for p in composite.linear.parameters():
+            p.requires_grad = True
+
+        # Mark that this model needs split optimizer (will be handled in trainer)
+        model._use_split_optimizer = True
+        model._split_optimizer_config = {
+            'linear_params': list(composite.linear.parameters()),
+            'embedding_params': list(composite.low_dim_embed.parameters()) + list(composite.high_dim_embed.parameters()),
+        }
+
     elif optimized_params == "embeddings_linear_projection_pretrained":
         # Pretrained high_dim_embed (frozen) + near-zero init low_dim_embed + near-zero init linear projection.
         # This avoids catastrophic interference with pretrained embeddings.

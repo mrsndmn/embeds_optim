@@ -32,6 +32,48 @@ class MyTrainer(Trainer):
     def prepare_model_before_training(model, tokenizer):
         return
 
+    def create_optimizer(self):
+        """
+        Setup the optimizer with support for split optimizer (Muon for linear, AdamW for embeddings).
+        """
+        # Check if model requires split optimizer
+        if hasattr(self.model, '_use_split_optimizer') and self.model._use_split_optimizer:
+            from my.trainer.muon import Muon, SplitOptimizer
+
+            split_config = self.model._split_optimizer_config
+            linear_params = split_config['linear_params']
+            embedding_params = split_config['embedding_params']
+
+            print(f"[MyTrainer] Creating split optimizer:")
+            print(f"  - Muon for {len(linear_params)} linear layer parameters")
+            print(f"  - AdamW for {len(embedding_params)} embedding parameters")
+
+            # Create Muon optimizer for linear layer
+            muon_optimizer = Muon(
+                linear_params,
+                lr=self.args.learning_rate,
+                betas=(0.9, 0.999),
+                eps=1e-8,
+                weight_decay=self.args.weight_decay,
+            )
+
+            # Create AdamW optimizer for embeddings
+            adamw_optimizer = torch.optim.AdamW(
+                embedding_params,
+                lr=self.args.learning_rate,
+                betas=(0.9, 0.999),
+                eps=1e-8,
+                weight_decay=self.args.weight_decay,
+            )
+
+            # Wrap in SplitOptimizer
+            optimizer = SplitOptimizer([muon_optimizer, adamw_optimizer])
+            print(f"[MyTrainer] Split optimizer created successfully")
+            return optimizer
+        else:
+            # Default optimizer creation
+            return super().create_optimizer()
+
     # def compute_loss(
     #     self,
     #     model,

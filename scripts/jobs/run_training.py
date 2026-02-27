@@ -283,6 +283,88 @@ def pretrained_init_embeddings_low_dim_projection_experiments() -> list[dict]:
     return configs
 
 
+def random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu_muon() -> list[dict]:
+    """Random reinit embeddings, low-dim ablation with Muon optimizer (4 GPU variant): Llama 1B, 4 GPU, 50k steps, seq_len=2048.
+
+    Test whether the Muon optimizer (torch.optim.Muon) applied to the linear projection layer provides
+    better optimization dynamics for random embedding reinitalization recovery compared to AdamW.
+
+    With num_gpus=4, per_device_train_batch_size=4:
+      gradient_accumulation_steps = 64 / (4 * 4) = 4 → total_batch_size = 4*4*4 = 64 sequences
+
+    10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
+
+    Jobs:
+      1–3: embeddings_linear_projection_reinit_muon, embedding_low_dim ∈ {1024, 2048, 3072}, wd=0.1.
+
+    Maps to Jobs 42-44 in experiment plan.
+    """
+    experiment_group = "random-reinit-embeddings-low-dim-ablation-128k"
+    experiment_slug = "random_reinit_low_dim_ablation_128k_4gpu_muon"
+    num_gpus = 4
+    instance_type = "a100.4gpu"
+    per_device_train_batch_size = 4   # recommended for 1B
+    gradient_accumulation_steps = 4   # total_batch_size = 4*4*4 = 64 sequences × 2048 = ~131k tokens
+    max_sequence_length = 2048
+    max_steps = 50000
+    warmup_steps = 1000
+    save_steps = 5000                 # 10 checkpoints over 50k steps
+    limit_dataset_items = 0           # no limit
+    model_checkpoint = BASELINE_MODELS[0]  # Llama 1B
+    model_slug = model_checkpoint.split("/")[-1]
+
+    variants = [
+        (
+            "ft_reinit_lp_emb_muon_1024",
+            "random reinit embeds + low-dim projection, Muon optimizer (dim=1024, 128k-tok, 4gpu)",
+            "embeddings_linear_projection_reinit_muon",
+            ["--embedding_low_dim 1024", "--weight_decay 0.1"],
+        ),
+        (
+            "ft_reinit_lp_emb_muon_2048",
+            "random reinit embeds + low-dim projection, Muon optimizer (dim=2048, 128k-tok, 4gpu)",
+            "embeddings_linear_projection_reinit_muon",
+            ["--embedding_low_dim 2048", "--weight_decay 0.1"],
+        ),
+        (
+            "ft_reinit_lp_emb_muon_3072",
+            "random reinit embeds + low-dim projection, Muon optimizer (dim=3072, 128k-tok, 4gpu)",
+            "embeddings_linear_projection_reinit_muon",
+            ["--embedding_low_dim 3072", "--weight_decay 0.1"],
+        ),
+    ]
+
+    configs = []
+    for description_short, description, optimized_params, extra_args in variants:
+        args_parts = [
+            f"--model_checkpoint {model_checkpoint}",
+            f"--limit_dataset_items {limit_dataset_items}",
+            f"--gradient_accumulation_steps {gradient_accumulation_steps}",
+            f"--per_device_train_batch_size {per_device_train_batch_size}",
+            f"--max_sequence_length {max_sequence_length}",
+            f"--max_steps {max_steps}",
+            f"--warmup_steps {warmup_steps}",
+            f"--save_steps {save_steps}",
+            f"--optimized_params {optimized_params}",
+        ] + extra_args
+        args_for_hash = " ".join(args_parts).strip()
+        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+        output_dir = os.path.join(
+            f"artifacts/experiments_in_progress/{experiment_group}",
+            f"{model_slug}_{description_short}_{cmd_hash}",
+        )
+        configs.append({
+            "args": args_for_hash,
+            "output_dir": output_dir,
+            "description": f"{description} ({model_slug})",
+            "cmd_hash": cmd_hash,
+            "instance_type": instance_type,
+            "experiment_slug": experiment_slug,
+            "num_gpus": num_gpus,
+        })
+    return configs
+
+
 def selective_embeddings_weight_decay_experiments() -> list[dict]:
     """Selective embeddings weight decay: Llama 1B, random reinit, 4 GPU, 50k steps, seq_len=2048.
 
@@ -462,6 +544,7 @@ if __name__ == "__main__":
     experiment_configs = [
         *random_reinit_embeddings_low_dim_ablation_128k_experiments(),
         *random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu(),
+        *random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu_muon(),
         *selective_embeddings_weight_decay_experiments(),
         *pretrained_init_embeddings_low_dim_projection_experiments(),
     ]
