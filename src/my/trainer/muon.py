@@ -128,8 +128,12 @@ class SplitOptimizer(Optimizer):
         for group in param_groups:
             all_params.extend(group['params'])
 
+        # Use defaults from the first optimizer (for scheduler compatibility)
+        # The scheduler will use these defaults to compute learning rate schedules
+        defaults = self.optimizers[0].defaults if self.optimizers else {}
+
         # Initialize parent with all params (required by PyTorch >= 2.0)
-        super(SplitOptimizer, self).__init__(all_params if all_params else [torch.nn.Parameter(torch.tensor([0.0]))], {})
+        super(SplitOptimizer, self).__init__(all_params if all_params else [torch.nn.Parameter(torch.tensor([0.0]))], defaults)
         self.param_groups = param_groups
 
     @torch.no_grad()
