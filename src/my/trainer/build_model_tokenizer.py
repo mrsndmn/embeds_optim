@@ -219,7 +219,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         model._use_split_optimizer = True
         model._split_optimizer_config = {
             'linear_params': list(composite.linear.parameters()),
-            'embedding_params': list(composite.low_dim_embed.parameters()) + list(composite.high_dim_embed.parameters()),
+            'embedding_params': list(composite.low_dim_embed.parameters()),  # Only trainable embeddings
         }
 
     elif optimized_params == "embeddings_linear_projection_pretrained":

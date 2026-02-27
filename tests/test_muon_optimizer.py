@@ -312,7 +312,7 @@ class TestEmbeddingsLinearProjectionReinitMuonMode:
         model._use_split_optimizer = True
         model._split_optimizer_config = {
             'linear_params': list(composite.linear.parameters()),
-            'embedding_params': list(composite.low_dim_embed.parameters()) + list(composite.high_dim_embed.parameters()),
+            'embedding_params': list(composite.low_dim_embed.parameters()),  # Only trainable embeddings
         }
 
         # Verify attributes are set
@@ -370,14 +370,14 @@ class TestEmbeddingsLinearProjectionReinitMuonMode:
 
         # Build split optimizer config
         linear_params = list(composite.linear.parameters())
-        embedding_params = list(composite.low_dim_embed.parameters()) + list(composite.high_dim_embed.parameters())
+        embedding_params = list(composite.low_dim_embed.parameters())  # Only trainable embeddings
 
         # Verify counts
         # linear should have weight + bias = 2 params
         assert len(linear_params) == 2, f"Expected 2 linear params, got {len(linear_params)}"
 
-        # embeddings should have 2 weight matrices (low_dim_embed.weight, high_dim_embed.weight)
-        assert len(embedding_params) == 2, f"Expected 2 embedding params, got {len(embedding_params)}"
+        # embeddings should have 1 weight matrix (low_dim_embed.weight only, high_dim_embed is frozen)
+        assert len(embedding_params) == 1, f"Expected 1 embedding param, got {len(embedding_params)}"
 
         # Verify linear params are trainable
         for p in linear_params:
