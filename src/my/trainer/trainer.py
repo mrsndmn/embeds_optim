@@ -67,9 +67,9 @@ class MyTrainer(Trainer):
             )
 
             # Wrap in SplitOptimizer
-            optimizer = SplitOptimizer([muon_optimizer, adamw_optimizer])
+            self.optimizer = SplitOptimizer([muon_optimizer, adamw_optimizer])
             print(f"[MyTrainer] Split optimizer created successfully")
-            return optimizer
+            return self.optimizer
         else:
             # Default optimizer creation
             return super().create_optimizer()
