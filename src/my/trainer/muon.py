@@ -122,8 +122,14 @@ class SplitOptimizer(Optimizer):
         for opt in optimizers:
             param_groups.extend(opt.param_groups)
 
-        # Initialize parent with empty defaults (not used directly)
-        super(SplitOptimizer, self).__init__([], {})
+        # Collect all params for initialization
+        # (PyTorch Optimizer requires at least one param)
+        all_params = []
+        for group in param_groups:
+            all_params.extend(group['params'])
+
+        # Initialize parent with all params (required by PyTorch >= 2.0)
+        super(SplitOptimizer, self).__init__(all_params if all_params else [torch.nn.Parameter(torch.tensor([0.0]))], {})
         self.param_groups = param_groups
 
     @torch.no_grad()
