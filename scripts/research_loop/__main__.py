@@ -22,7 +22,13 @@ from typing import List, Optional
 import dotenv
 
 from .agent import AgentHelper, _langfuse
-from .base import PipelineContext, PipelineStage, StageStatus, setup_logging
+from .base import (
+    PipelineContext,
+    PipelineState,
+    PipelineStage,
+    StageStatus,
+    setup_logging,
+)
 from .job_tracker import JobTracker
 from .pipeline import ResearchPipeline
 from .telegram_notify import (
@@ -173,6 +179,13 @@ def build_args() -> argparse.Namespace:
         ),
     )
 
+    # State / resume
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="Ignore any existing pipeline state and start a fresh run (clears state file).",
+    )
+
     # Misc
     parser.add_argument(
         "--verbose", action="store_true", default=True,
@@ -292,6 +305,38 @@ async def async_main() -> None:
     if args.experiment_changes or args.start_from is not None:
         logger.info("\n\nChanges:    %s", args.experiment_changes)
 
+        state: Optional[PipelineState] = None
+        if not getattr(args, "no_resume", False):
+            state = PipelineState.load(workdir)
+            if state is not None and state.experiment_slug != args.experiment_slug:
+                state = None
+            if state is not None:
+                logger.info(
+                    "Resuming previous run: experiment=%s current_stage=%s completed=%s",
+                    state.experiment_slug,
+                    state.current_stage,
+                    list(state.completed_stages.keys()),
+                )
+                if state.pending_jobs:
+                    logger.info("  pending_jobs: %s", state.pending_jobs)
+
+        if state is None:
+            if getattr(args, "no_resume", False):
+                PipelineState.clear(workdir)
+            resolved = resolve_stages(
+                args.stages or DEFAULT_STAGES,
+                skip=args.skip,
+                start_from=args.start_from,
+            )
+            stage_names = [s.name for s in resolved]
+            state = PipelineState(
+                experiment_slug=args.experiment_slug,
+                experiment_changes=args.experiment_changes or "",
+                experiment_goal=args.experiment_goal or "",
+                stages=stage_names,
+            )
+            state.save(workdir)
+
         ctx = PipelineContext(
             workdir=workdir,
             python_executable=python_executable,
@@ -299,8 +344,8 @@ async def async_main() -> None:
             poll_interval=args.poll_interval,
             job_timeout=args.job_timeout,
             max_retries=args.max_retries,
-            experiment_goal=args.experiment_goal,
-            experiment_changes=args.experiment_changes,
+            experiment_goal=state.experiment_goal,
+            experiment_changes=state.experiment_changes,
         )
         ctx.job_tracker = JobTracker(profile=args.profile)
         ctx.agent = AgentHelper(
@@ -308,16 +353,10 @@ async def async_main() -> None:
             python_executable=python_executable,
             experiment_changes=ctx.experiment_changes,
         )
+        ctx.state = state
+        ctx.current_experiment_slug = state.experiment_slug
 
-        ctx.current_experiment_slug = args.experiment_slug
-
-        # First run: apply --start-from and --skip
-        stage_names = list(args.stages or DEFAULT_STAGES)
-        stages = resolve_stages(
-            stage_names,
-            skip=args.skip,
-            start_from=args.start_from,
-        )
+        stages = [STAGE_MAP[n]() for n in state.stages]
         logger.info("  stages:     %s", " -> ".join([s.name for s in stages]))
 
         pipeline = ResearchPipeline(stages=stages)
@@ -396,12 +435,25 @@ async def async_main() -> None:
                     logger.info("Received /experiment_changes: %s", desc[:200])
                     ctx.experiment_changes = desc
                     ctx.agent.experiment_changes = desc
-                    stages_rerun = resolve_stages(
+                    # Create fresh state for this request so pipeline is resumable
+                    stages_resolved = resolve_stages(
                         DEFAULT_STAGES,
                         skip=[],
                         start_from=None,
                     )
-                    logger.info("Rerunning all default stages: %s", " -> ".join([s.name for s in stages_rerun]))
+                    state_rerun = PipelineState(
+                        experiment_slug=ctx.current_experiment_slug or "",
+                        experiment_changes=desc,
+                        experiment_goal=ctx.experiment_goal or "",
+                        stages=[s.name for s in stages_resolved],
+                    )
+                    state_rerun.save(ctx.workdir)
+                    ctx.state = state_rerun
+                    stages_rerun = stages_resolved
+                    logger.info(
+                        "Rerunning all default stages: %s",
+                        " -> ".join([s.name for s in stages_rerun]),
+                    )
                     pipeline_rerun = ResearchPipeline(stages=stages_rerun)
                     results_rerun = await pipeline_rerun.run(ctx)
                     any_failed = any(

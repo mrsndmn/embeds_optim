@@ -35,45 +35,58 @@ class TrainingStage(PipelineStage):
     async def execute(self, ctx: PipelineContext) -> StageResult:
         ctx.log_action("Starting training stage")
 
-        # 1. Launch training jobs via the existing script
-        proc = self._run_subprocess(
-            [ctx.python_executable, "scripts/jobs/run_training.py"],
-            ctx,
-        )
-        full_output = proc.stdout + proc.stderr
+        job_names: List[str] = []
+        full_output = ""
+        training_jobs: Optional[List[Dict[str, Any]]] = None
 
-        if proc.returncode != 0:
-            ctx.log_action(f"run_training.py exited with code {proc.returncode}")
-            return StageResult(
-                status=StageStatus.FAILED,
-                message=f"run_training.py failed (rc={proc.returncode})",
-                output=full_output,
-            )
-
-        # 2. Get job names to poll: from machine-readable JSON, or fallback to in-progress discovery
-        training_jobs = _parse_launched_jobs_from_output(full_output)
-        if training_jobs is not None:
-            job_names = [j["job_name"] for j in training_jobs if j.get("job_name")]
+        # Resume: use saved pending_jobs and skip launch
+        if ctx.state and ctx.state.pending_jobs and ctx.state.current_stage == "training":
+            job_names = list(ctx.state.pending_jobs)
+            full_output = "(resumed from previous run; polling saved job list)"
+            ctx.log_action(f"Resuming: tracking {len(job_names)} training job(s): {job_names}")
         else:
-            time.sleep(60) # wait to avoid race conditions
-            in_progress = ctx.job_tracker.get_in_progress(
-                desc_pattern="*<PROJECT_SLUG>*",
+            # 1. Launch training jobs via the existing script
+            proc = self._run_subprocess(
+                [ctx.python_executable, "scripts/jobs/run_training.py"],
+                ctx,
             )
-            training_jobs = [
-                j for j in in_progress
-                if "Eval " not in j.get("job_desc", "")
-            ]
-            job_names = [j["job_name"] for j in training_jobs]
+            full_output = proc.stdout + proc.stderr
 
-        if not job_names:
-            ctx.log_action("No training jobs in progress — nothing to wait for")
-            return StageResult(
-                status=StageStatus.SUCCESS,
-                message="No training jobs were launched or all already finished.",
-                output=full_output,
-            )
+            if proc.returncode != 0:
+                ctx.log_action(f"run_training.py exited with code {proc.returncode}")
+                return StageResult(
+                    status=StageStatus.FAILED,
+                    message=f"run_training.py failed (rc={proc.returncode})",
+                    output=full_output,
+                )
 
-        ctx.log_action(f"Tracking {len(job_names)} training job(s): {job_names}")
+            # 2. Get job names to poll: from machine-readable JSON, or fallback to in-progress discovery
+            training_jobs = _parse_launched_jobs_from_output(full_output)
+            if training_jobs is not None:
+                job_names = [j["job_name"] for j in training_jobs if j.get("job_name")]
+            else:
+                time.sleep(60)  # wait to avoid race conditions
+                in_progress = ctx.job_tracker.get_in_progress(
+                    desc_pattern="*<PROJECT_SLUG>*",
+                )
+                training_jobs = [
+                    j for j in in_progress
+                    if "Eval " not in j.get("job_desc", "")
+                ]
+                job_names = [j["job_name"] for j in training_jobs]
+
+            if not job_names:
+                ctx.log_action("No training jobs in progress — nothing to wait for")
+                return StageResult(
+                    status=StageStatus.SUCCESS,
+                    message="No training jobs were launched or all already finished.",
+                    output=full_output,
+                )
+
+            ctx.log_action(f"Tracking {len(job_names)} training job(s): {job_names}")
+            if ctx.state is not None:
+                ctx.state.pending_jobs = list(job_names)
+                ctx.state.save(ctx.workdir)
 
         # 3. Poll until completion
         poll_results = ctx.job_tracker.poll_jobs(
@@ -102,5 +115,5 @@ class TrainingStage(PipelineStage):
             status=StageStatus.SUCCESS,
             message=f"{len(succeeded)} training job(s) completed successfully",
             succeeded_jobs=succeeded,
-            output=f"{training_jobs}", # full_output,
+            output=full_output or str(succeeded),
         )

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -60,6 +62,129 @@ class StageResult:
     final_output: str = ""
     """Agent message only (used e.g. for Telegram notifications)."""
     extra: Dict[str, Any] = field(default_factory=dict)
+
+
+def stage_result_to_dict(r: StageResult, truncate_output: int = 4096) -> Dict[str, Any]:
+    """Serialize StageResult to a JSON-safe dict. Truncates long output to keep state file small."""
+    out = r.output
+    if len(out) > truncate_output:
+        out = out[:truncate_output] + "\n... (truncated)"
+    return {
+        "status": r.status.value,
+        "message": r.message,
+        "launched_jobs": r.launched_jobs,
+        "failed_jobs": r.failed_jobs,
+        "succeeded_jobs": r.succeeded_jobs,
+        "output": out,
+        "final_output": (r.final_output[:truncate_output] + "...") if len(r.final_output) > truncate_output else r.final_output,
+        "extra": r.extra,
+    }
+
+
+def stage_result_from_dict(d: Dict[str, Any]) -> StageResult:
+    """Deserialize StageResult from a dict (e.g. loaded from state file)."""
+    status_val = d.get("status", "pending")
+    try:
+        status = StageStatus(status_val)
+    except ValueError:
+        status = StageStatus.PENDING
+    return StageResult(
+        status=status,
+        message=d.get("message", ""),
+        launched_jobs=d.get("launched_jobs", []),
+        failed_jobs=d.get("failed_jobs", []),
+        succeeded_jobs=d.get("succeeded_jobs", []),
+        output=d.get("output", ""),
+        final_output=d.get("final_output", ""),
+        extra=d.get("extra", {}),
+    )
+
+
+# ---------------------------------------------------------------------------
+# PipelineState (persistent, resumable)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PipelineState:
+    """Persistent state for the research loop. Saved to disk for resume after restart."""
+
+    experiment_slug: str
+    experiment_changes: str
+    experiment_goal: str
+    stages: List[str]
+    current_stage: Optional[str] = None
+    current_attempt: int = 1
+    completed_stages: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    pending_jobs: List[str] = field(default_factory=list)
+    started_at: str = ""
+    updated_at: str = ""
+
+    STATE_FILENAME = "artifacts/research_loop_state.json"
+
+    def _path(self, workdir: str) -> Path:
+        return Path(workdir) / self.STATE_FILENAME
+
+    def _tmp_path(self, workdir: str) -> Path:
+        return Path(workdir) / (self.STATE_FILENAME + ".tmp")
+
+    def save(self, workdir: str) -> None:
+        """Write state to disk atomically (write to .tmp then rename)."""
+        self.updated_at = datetime.now(tz=timezone.utc).isoformat()
+        if not self.started_at:
+            self.started_at = self.updated_at
+        path = self._path(workdir)
+        tmp = self._tmp_path(workdir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "experiment_slug": self.experiment_slug,
+            "experiment_changes": self.experiment_changes,
+            "experiment_goal": self.experiment_goal,
+            "stages": self.stages,
+            "current_stage": self.current_stage,
+            "current_attempt": self.current_attempt,
+            "completed_stages": self.completed_stages,
+            "pending_jobs": self.pending_jobs,
+            "started_at": self.started_at,
+            "updated_at": self.updated_at,
+        }
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+
+    @classmethod
+    def load(cls, workdir: str) -> Optional[PipelineState]:
+        """Load state from disk. Returns None if file missing or invalid."""
+        path = Path(workdir) / cls.STATE_FILENAME
+        if not path.exists():
+            return None
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            logger.warning("Failed to load pipeline state from %s: %s", path, e)
+            return None
+        return cls(
+            experiment_slug=data.get("experiment_slug", ""),
+            experiment_changes=data.get("experiment_changes", ""),
+            experiment_goal=data.get("experiment_goal", ""),
+            stages=data.get("stages", []),
+            current_stage=data.get("current_stage"),
+            current_attempt=data.get("current_attempt", 1),
+            completed_stages=data.get("completed_stages", {}),
+            pending_jobs=data.get("pending_jobs", []),
+            started_at=data.get("started_at", ""),
+            updated_at=data.get("updated_at", ""),
+        )
+
+    @classmethod
+    def clear(cls, workdir: str) -> None:
+        """Remove state file (and any .tmp)."""
+        path = Path(workdir) / cls.STATE_FILENAME
+        tmp = Path(workdir) / (cls.STATE_FILENAME + ".tmp")
+        if path.exists():
+            path.unlink()
+        if tmp.exists():
+            tmp.unlink()
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +264,9 @@ class PipelineContext:
         # Lazily assigned by the pipeline runner so circular imports are avoided.
         self.job_tracker: JobTracker = None  # type: ignore[assignment]
         self.agent: AgentHelper = None  # type: ignore[assignment]
+
+        # Persistent state for resume (set by runner when stateful run)
+        self.state: Optional["PipelineState"] = None
 
         # Accumulated history (available for agent context)
         self.stage_results: Dict[str, StageResult] = {}

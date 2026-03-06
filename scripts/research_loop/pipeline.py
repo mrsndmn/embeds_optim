@@ -5,7 +5,15 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
-from .base import PipelineContext, PipelineStage, StageResult, StageStatus
+from .base import (
+    PipelineContext,
+    PipelineStage,
+    PipelineState,
+    StageResult,
+    StageStatus,
+    stage_result_from_dict,
+    stage_result_to_dict,
+)
 from .telegram_notify import send_stage_notification
 
 logger = logging.getLogger("pipeline")
@@ -19,15 +27,55 @@ class ResearchPipeline:
 
     async def run(self, ctx: PipelineContext) -> Dict[str, StageResult]:
         all_results: Dict[str, StageResult] = {}
+        state = ctx.state
+
+        # Restore completed stage results from state on resume
+        if state is not None:
+            for name, data in state.completed_stages.items():
+                result = stage_result_from_dict(data)
+                all_results[name] = result
+                ctx.stage_results[name] = result
 
         for stage in self.stages:
+            # Skip stage if already completed successfully/skipped on a previous run
+            if state is not None and stage.name in state.completed_stages:
+                completed_data = state.completed_stages[stage.name]
+                status_val = completed_data.get("status", "")
+                if status_val in (StageStatus.SUCCESS.value, StageStatus.SKIPPED.value):
+                    result = all_results[stage.name]
+                    logger.info("=" * 60)
+                    logger.info("STAGE: %s (resumed — already completed)", stage.name)
+                    logger.info("=" * 60)
+                    logger.info(
+                        "Stage '%s' completed: %s — %s",
+                        stage.name, result.status.value, result.message,
+                    )
+                    continue
+
             logger.info("=" * 60)
             logger.info("STAGE: %s", stage.name)
             logger.info("=" * 60)
 
+            if state is not None:
+                # Keep pending_jobs when resuming this stage (e.g. training/evaluation mid-poll)
+                resuming_this_stage = (
+                    state.current_stage == stage.name and len(state.pending_jobs) > 0
+                )
+                state.current_stage = stage.name
+                state.current_attempt = 1
+                if not resuming_this_stage:
+                    state.pending_jobs = []
+                state.save(ctx.workdir)
+
             result = await self._run_stage_with_retries(stage, ctx)
             all_results[stage.name] = result
             ctx.stage_results[stage.name] = result
+
+            if state is not None:
+                state.completed_stages[stage.name] = stage_result_to_dict(result)
+                state.pending_jobs = []
+                state.current_stage = None
+                state.save(ctx.workdir)
 
             send_stage_notification(stage.name, result)
 
@@ -37,6 +85,8 @@ class ResearchPipeline:
                     stage.name, result.message,
                 )
                 logger.error("Pipeline aborted.")
+                if state is not None:
+                    state.save(ctx.workdir)
                 break
 
             if result.status == StageStatus.SKIPPED:
@@ -56,6 +106,9 @@ class ResearchPipeline:
             logger.info("  %-20s %s", name, res.status.value)
         logger.info("=" * 60)
 
+        if state is not None:
+            PipelineState.clear(ctx.workdir)
+
         return all_results
 
     # ------------------------------------------------------------------
@@ -69,6 +122,9 @@ class ResearchPipeline:
         result = StageResult(status=StageStatus.FAILED)
 
         for attempt in range(1, ctx.max_retries + 1):
+            if ctx.state is not None:
+                ctx.state.current_attempt = attempt
+                ctx.state.save(ctx.workdir)
             logger.info(
                 "Stage '%s' attempt %d/%d",
                 stage.name, attempt, ctx.max_retries,
