@@ -458,10 +458,10 @@ def ru_vocab_experiments() -> list[dict]:
     10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
 
     Jobs:
-      1: Llama-3.2-ru-giga-1B, embeddings + lm_head
-      2: Llama-3.2-ru-tpro-1B, embeddings + lm_head
+      45-46: Direct training of embeddings + lm_head (baseline approach)
+      47-48: Low-dim projection architecture (low_dim=2048) to test whether projection reduces catastrophic forgetting
 
-    Maps to Jobs 45-46 in experiment plan.
+    Maps to Jobs 45-48 in experiment plan.
     """
     experiment_group = "ru-vocab"
     experiment_slug = "ru_vocab"
@@ -480,23 +480,47 @@ def ru_vocab_experiments() -> list[dict]:
     weight_decay = 0.01
 
     # Use the extended-vocab checkpoints in original_models
+    # Jobs 45-46: Direct training (embeddings + lm_head)
+    # Jobs 47-48: Low-dim projection (embeddings_linear_projection_pretrained, low_dim=2048)
     variants = [
+        # Jobs 45-46: Direct training of embeddings + lm_head
         (
             "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0",
             "Llama-3.2-ru-giga-1B",
-            "ft_ru_giga_emb",
-            "Llama 1B ru-giga, embeddings only, 262k-tok",
+            "ft_ru_giga_emb_lmhead",
+            "Llama 1B ru-giga, embeddings + lm_head, 262k-tok",
+            "embeddings_lm_head",
+            [],
         ),
         (
             "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B/checkpoint-0",
             "Llama-3.2-ru-tpro-1B",
-            "ft_ru_tpro_emb",
-            "Llama 1B ru-tpro, embeddings only, 262k-tok",
+            "ft_ru_tpro_emb_lmhead",
+            "Llama 1B ru-tpro, embeddings + lm_head, 262k-tok",
+            "embeddings_lm_head",
+            [],
+        ),
+        # Jobs 47-48: Low-dim projection architecture (low_dim=2048)
+        (
+            "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0",
+            "Llama-3.2-ru-giga-1B",
+            "ft_ru_giga_lp_2048",
+            "Llama 1B ru-giga, low-dim projection (2048), 262k-tok",
+            "embeddings_linear_projection_pretrained",
+            ["--embedding_low_dim 2048", "--weight_decay 0.1", "--learning_rate 5e-6"],
+        ),
+        (
+            "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B/checkpoint-0",
+            "Llama-3.2-ru-tpro-1B",
+            "ft_ru_tpro_lp_2048",
+            "Llama 1B ru-tpro, low-dim projection (2048), 262k-tok",
+            "embeddings_linear_projection_pretrained",
+            ["--embedding_low_dim 2048", "--weight_decay 0.1", "--learning_rate 5e-6"],
         ),
     ]
 
     configs = []
-    for model_checkpoint, model_slug, description_short, description in variants:
+    for model_checkpoint, model_slug, description_short, description, opt_params, extra_args in variants:
         args_parts = [
             f"--model_checkpoint {model_checkpoint}",
             f"--dataset {dataset}",
@@ -507,10 +531,16 @@ def ru_vocab_experiments() -> list[dict]:
             f"--max_steps {max_steps}",
             f"--warmup_steps {warmup_steps}",
             f"--save_steps {save_steps}",
-            f"--optimized_params {optimized_params}",
-            f"--learning_rate {learning_rate}",
-            f"--weight_decay {weight_decay}",
+            f"--optimized_params {opt_params}",
         ]
+        # Add extra args for projection jobs, or use defaults for direct training
+        if extra_args:
+            args_parts.extend(extra_args)
+        else:
+            args_parts.extend([
+                f"--learning_rate {learning_rate}",
+                f"--weight_decay {weight_decay}",
+            ])
         args_for_hash = " ".join(args_parts).strip()
         cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
         output_dir = os.path.join(
