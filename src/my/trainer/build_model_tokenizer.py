@@ -23,7 +23,9 @@ def _build_tokenizer(training_args: MyTrainingArguments, model, torch_dtype=torc
     tokenizer = AutoTokenizer.from_pretrained(model_checkpoint)
 
     tokenizer.padding_side = "right"
-    tokenizer.pad_token = tokenizer.eos_token
+    # Only set pad_token to eos_token if pad_token is not already defined
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
 
     return tokenizer
 
