@@ -16,7 +16,7 @@ from .base import (
     stage_result_from_dict,
     stage_result_to_dict,
 )
-from .telegram_notify import send_stage_notification
+from .telegram_notify import send_stage_notification, send_telegram_reply
 
 logger = logging.getLogger("pipeline")
 
@@ -49,6 +49,13 @@ class ResearchPipeline:
         restart_from, new_desc = await ctx.agent.determine_pipeline_restart(
             state_summary, new_changes, completed_names,
         )
+        if ctx.telegram_token and ctx.telegram_chat_id:
+            msg = (
+                f"Pipeline restart (mid-update)\n"
+                f"Restart from stage: {restart_from}\n"
+                f"Experiment changes: {new_desc or '—'}"
+            )
+            send_telegram_reply(ctx.telegram_token, ctx.telegram_chat_id, msg)
         return (restart_from, new_desc)
 
     async def run(self, ctx: PipelineContext) -> Dict[str, StageResult]:

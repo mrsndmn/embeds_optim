@@ -501,13 +501,14 @@ def ru_vocab_experiments() -> list[dict]:
             [],
         ),
         # Jobs 47-48: Low-dim projection architecture (low_dim=2048)
+        # IMPORTANT: Use default LR (5e-5) for Russian vocab adaptation, not the lower LR (5e-6) from pretrained-init experiments
         (
             "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0",
             "Llama-3.2-ru-giga-1B",
             "ft_ru_giga_lp_2048",
             "Llama 1B ru-giga, low-dim projection (2048), 262k-tok",
             "embeddings_linear_projection_pretrained",
-            ["--embedding_low_dim 2048", "--weight_decay 0.1", "--learning_rate 5e-6"],
+            ["--embedding_low_dim 2048", "--weight_decay 0.1", "--learning_rate 5e-5"],
         ),
         (
             "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B/checkpoint-0",
@@ -515,7 +516,7 @@ def ru_vocab_experiments() -> list[dict]:
             "ft_ru_tpro_lp_2048",
             "Llama 1B ru-tpro, low-dim projection (2048), 262k-tok",
             "embeddings_linear_projection_pretrained",
-            ["--embedding_low_dim 2048", "--weight_decay 0.1", "--learning_rate 5e-6"],
+            ["--embedding_low_dim 2048", "--weight_decay 0.1", "--learning_rate 5e-5"],
         ),
     ]
 
