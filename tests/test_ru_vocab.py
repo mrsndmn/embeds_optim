@@ -155,7 +155,9 @@ class TestRuVocabExperimentsConfig:
 
             configs = ru_vocab_experiments()
             assert isinstance(configs, list), "ru_vocab_experiments() should return a list"
-            assert len(configs) == 2, f"Expected 2 configs (ru-giga, ru-tpro), got {len(configs)}"
+            # Jobs 45-46: embeddings_lm_head (ru-giga, ru-tpro)
+            # Jobs 47-48: embeddings_linear_projection_pretrained (ru-giga, ru-tpro)
+            assert len(configs) == 4, f"Expected 4 configs (2 direct + 2 projection), got {len(configs)}"
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
@@ -204,13 +206,12 @@ class TestRuVocabExperimentsConfig:
                     model_path = parts[idx + 1]
                     model_paths.append(model_path)
 
-            assert len(model_paths) == 2, f"Expected 2 model paths, got {len(model_paths)}"
-            assert any("ru-giga" in path for path in model_paths), (
-                "No ru-giga model in configs"
-            )
-            assert any("ru-tpro" in path for path in model_paths), (
-                "No ru-tpro model in configs"
-            )
+            assert len(model_paths) == 4, f"Expected 4 model paths (2 per tokenizer), got {len(model_paths)}"
+            # Each tokenizer should appear twice (once for direct, once for projection)
+            ru_giga_count = sum(1 for path in model_paths if "ru-giga" in path)
+            ru_tpro_count = sum(1 for path in model_paths if "ru-tpro" in path)
+            assert ru_giga_count == 2, f"Expected 2 ru-giga configs, got {ru_giga_count}"
+            assert ru_tpro_count == 2, f"Expected 2 ru-tpro configs, got {ru_tpro_count}"
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
@@ -236,8 +237,8 @@ class TestRuVocabExperimentsConfig:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
 
-    def test_ru_vocab_experiments_uses_embeddings_lm_head_mode(self):
-        """Configs should use optimized_params=embeddings_lm_head (train both embed_tokens and lm_head)."""
+    def test_ru_vocab_experiments_uses_correct_optimized_params(self):
+        """Configs should use either embeddings_lm_head or embeddings_linear_projection_pretrained."""
         import sys
         scripts_path = os.path.join(os.getcwd(), "scripts", "jobs")
         if scripts_path not in sys.path:
@@ -248,11 +249,30 @@ class TestRuVocabExperimentsConfig:
 
             configs = ru_vocab_experiments()
 
+            # Jobs 45-46: embeddings_lm_head
+            # Jobs 47-48: embeddings_linear_projection_pretrained
+            embeddings_lm_head_count = 0
+            projection_count = 0
+
             for config in configs:
                 args = config["args"]
-                assert "--optimized_params embeddings_lm_head" in args, (
-                    f"Config should use optimized_params=embeddings_lm_head: {args}"
-                )
+                if "--optimized_params embeddings_lm_head" in args:
+                    embeddings_lm_head_count += 1
+                elif "--optimized_params embeddings_linear_projection_pretrained" in args:
+                    projection_count += 1
+                    # Projection jobs should have embedding_low_dim=2048
+                    assert "--embedding_low_dim 2048" in args, (
+                        f"Projection config should have embedding_low_dim=2048: {args}"
+                    )
+                else:
+                    raise AssertionError(f"Config has unexpected optimized_params: {args}")
+
+            assert embeddings_lm_head_count == 2, (
+                f"Expected 2 embeddings_lm_head configs, got {embeddings_lm_head_count}"
+            )
+            assert projection_count == 2, (
+                f"Expected 2 projection configs, got {projection_count}"
+            )
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
@@ -300,12 +320,24 @@ class TestRuVocabExperimentsConfig:
                 assert "--save_steps 5000" in args, (
                     "save_steps should be 5000"
                 )
-                assert "--learning_rate 5e-05" in args, (
-                    "learning_rate should be 5e-05"
-                )
-                assert "--weight_decay 0.01" in args, (
-                    "weight_decay should be 0.01"
-                )
+
+                # Learning rate and weight decay differ between direct and projection jobs
+                if "--optimized_params embeddings_lm_head" in args:
+                    # Jobs 45-46: Direct training with standard hyperparams
+                    assert "--learning_rate 5e-05" in args or "--learning_rate 5e-5" in args, (
+                        "embeddings_lm_head jobs should have learning_rate=5e-05"
+                    )
+                    assert "--weight_decay 0.01" in args, (
+                        "embeddings_lm_head jobs should have weight_decay=0.01"
+                    )
+                elif "--optimized_params embeddings_linear_projection_pretrained" in args:
+                    # Jobs 47-48: Projection with lower LR and higher WD
+                    assert "--learning_rate 5e-06" in args or "--learning_rate 5e-6" in args, (
+                        "projection jobs should have learning_rate=5e-06 (10× lower)"
+                    )
+                    assert "--weight_decay 0.1" in args, (
+                        "projection jobs should have weight_decay=0.1"
+                    )
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
