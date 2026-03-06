@@ -258,6 +258,7 @@ class TestAvailableOptimizedParams:
             "embeddings_linear_projection_reinit",
             "embeddings_linear_projection_reinit_muon",
             "embeddings_linear_projection_pretrained",
+            "embeddings_linear_projection_pretrained_lm_head",
         }
 
         actual_modes = set(AVAILABLE_OPTIMIZED_PARAMS)
@@ -277,7 +278,7 @@ class TestAvailableOptimizedParams:
             if "embedding" in mode.lower()
         ]
 
-        # Should have 8 embedding-related modes (including muon variant)
-        assert len(embedding_modes) == 8, (
-            f"Expected 8 embedding modes, got {len(embedding_modes)}: {embedding_modes}"
+        # Should have 9 embedding-related modes (including muon variant and lm_head variant)
+        assert len(embedding_modes) == 9, (
+            f"Expected 9 embedding modes, got {len(embedding_modes)}: {embedding_modes}"
         )
