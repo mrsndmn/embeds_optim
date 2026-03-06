@@ -128,7 +128,11 @@ class PipelineState:
         return Path(workdir) / (self.STATE_FILENAME + ".tmp")
 
     def save(self, workdir: str) -> None:
-        """Write state to disk atomically (write to .tmp then rename)."""
+        """Write state atomically: save to a .tmp file, flush to disk, then move to target.
+
+        This avoids corrupted state if the process is aborted (e.g. killed) while writing:
+        the target file is only replaced after the full content is written and synced.
+        """
         self.updated_at = datetime.now(tz=timezone.utc).isoformat()
         if not self.started_at:
             self.started_at = self.updated_at
@@ -149,6 +153,8 @@ class PipelineState:
         }
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
 
     @classmethod
