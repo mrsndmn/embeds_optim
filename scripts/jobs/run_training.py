@@ -482,13 +482,13 @@ def ru_vocab_experiments() -> list[dict]:
     # Use the extended-vocab checkpoints in original_models
     variants = [
         (
-            "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B",
+            "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0",
             "Llama-3.2-ru-giga-1B",
             "ft_ru_giga_emb",
             "Llama 1B ru-giga, embeddings only, 262k-tok",
         ),
         (
-            "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B",
+            "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B/checkpoint-0",
             "Llama-3.2-ru-tpro-1B",
             "ft_ru_tpro_emb",
             "Llama 1B ru-tpro, embeddings only, 262k-tok",
