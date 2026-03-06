@@ -261,6 +261,49 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         for p in composite.linear.parameters():
             p.requires_grad = True
 
+    elif optimized_params == "embeddings_linear_projection_pretrained_lm_head":
+        # Same as embeddings_linear_projection_pretrained but ALSO unfreezes lm_head.
+        # This allows training both the projection path and the output layer simultaneously
+        # while keeping the pretrained high_dim embeddings and backbone frozen.
+        # Useful for vocabulary extension scenarios (e.g., Russian vocab adaptation).
+        # low_dim_embed and linear: normal(mean=0, std=1e-5) (near-zero init).
+        # high_dim_embed: keep pretrained weights (frozen).
+        # lm_head: keep pretrained weights (trainable).
+        low_dim = training_args.embedding_low_dim
+
+        config.use_embedding_linear_projection = True
+        config.embedding_low_dim = low_dim
+
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=config.vocab_size,
+            embedding_low_dim=low_dim,
+            hidden_size=config.hidden_size,
+            padding_idx=config.pad_token_id,
+        )
+
+        model.model.embed_tokens = composite
+        # Do not tie lm_head to embed when using linear projection.
+        _untie_lm_head_embeds(model, config)
+
+        # Initialize low_dim_embed and linear with near-zero init (normal, std=1e-5)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+        print(f"[build_model] embeddings_linear_projection_pretrained_lm_head: high_dim_embed keeps pretrained weights (frozen)")
+        print(f"[build_model] embeddings_linear_projection_pretrained_lm_head: low_dim_embed and linear init with normal(0, 1e-5)")
+        print(f"[build_model] embeddings_linear_projection_pretrained_lm_head: lm_head keeps pretrained weights (trainable)")
+
+        freeze_model(model)
+        for p in composite.low_dim_embed.parameters():
+            p.requires_grad = True
+        for p in composite.linear.parameters():
+            p.requires_grad = True
+        for p in model.lm_head.parameters():
+            p.requires_grad = True
+
     elif optimized_params == "embeddings_reinit_selective_wd":
         # Reinitialise embed_tokens with normal(mean=0, std=1/sqrt(hidden_size)), then train it.
         # Selective weight decay (decoupled AdamW-style) will be applied by the Trainer
