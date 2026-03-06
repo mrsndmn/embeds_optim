@@ -1,4 +1,7 @@
+from pathlib import Path
 from types import MappingProxyType
+
+RU_BENCHMARK_SUFFIX = "_ru"
 
 BASELINE_MODELS = (
     'unsloth/Llama-3.2-1B',
@@ -58,3 +61,16 @@ BENCHMARK_TO_MAX_NEW_TOKENS = MappingProxyType({
 
 def is_generative_bench(benchmark_name):
     return benchmark_name in GEN_BENCHMARKS
+
+
+def should_run_ru_benchmarks(checkpoint_path: Path | str) -> bool:
+    """True if checkpoint is under original_models or ru-vocab experiment (run _ru benchmarks)."""
+    path_str = str(Path(checkpoint_path).resolve())
+    return "original_models" in path_str or "ru-vocab" in path_str
+
+
+def benchmarks_for_checkpoint(checkpoint_path: Path | str, benchmark_group: tuple) -> tuple:
+    """Return benchmarks to run for this checkpoint: exclude _ru unless original_models or ru-vocab."""
+    if should_run_ru_benchmarks(checkpoint_path):
+        return benchmark_group
+    return tuple(b for b in benchmark_group if not b.endswith(RU_BENCHMARK_SUFFIX))

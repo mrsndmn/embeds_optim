@@ -7,7 +7,7 @@ from typing import List
 
 from mls.manager.job.utils import get_in_progress_jobs, training_job_api_from_profile
 
-from my.constants import BENCHMARK_GROUPS
+from my.constants import BENCHMARK_GROUPS, benchmarks_for_checkpoint
 
 
 def _checkpoint_has_all_benchmark_results(checkpoint: Path, benchmarks: tuple) -> bool:
@@ -188,7 +188,8 @@ if __name__ == "__main__":
         except ValueError:
             rel_checkpoint = checkpoint
 
-        if _checkpoint_has_all_benchmark_results(checkpoint, benchmarks_for_group) and not args.force:
+        effective_benchmarks = benchmarks_for_checkpoint(checkpoint, benchmarks_for_group)
+        if _checkpoint_has_all_benchmark_results(checkpoint, effective_benchmarks) and not args.force:
             _log(f"\033[33mSkipping: all benchmark results exist:\033[0m {rel_checkpoint}", output_json)
             continue
         checkpoints_to_evaluate.append(checkpoint)

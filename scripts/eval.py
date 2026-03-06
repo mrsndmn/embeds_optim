@@ -23,7 +23,13 @@ from lighteval.pipeline import ParallelismManager, Pipeline, PipelineParameters
 from lighteval.tasks.lighteval_task import LightevalTask
 from lighteval.utils import cache_management as lighteval_cache_management
 
-from my.constants import BENCHMARK_GROUPS, BENCHMARK_TO_EVAL_BATCH_SIZE, BENCHMARK_TO_MAX_NEW_TOKENS, is_generative_bench
+from my.constants import (
+    BENCHMARK_GROUPS,
+    BENCHMARK_TO_EVAL_BATCH_SIZE,
+    BENCHMARK_TO_MAX_NEW_TOKENS,
+    benchmarks_for_checkpoint,
+    is_generative_bench,
+)
 
 # Valid ModelResponse field names; parquet/pandas can produce dicts with int keys (e.g. 1517) that must be dropped
 _MODEL_RESPONSE_FIELDS = {f.name for f in dataclasses.fields(ModelResponse)}
@@ -295,8 +301,9 @@ def main() -> None:
         to_run = 0
         to_skip = 0
         for model_checkpoint in model_paths:
+            effective = benchmarks_for_checkpoint(model_checkpoint, benchmark_group)
             evaluation_dir = model_checkpoint / "evaluation"
-            for benchmark in benchmark_group:
+            for benchmark in effective:
                 out_name = _benchmark_to_filename(benchmark)
                 out_path = evaluation_dir / f"{out_name}.json"
                 if out_path.exists() and not force:
@@ -309,13 +316,16 @@ def main() -> None:
         print("Checkpoints:")
         for p in model_paths:
             print(f"  {p}")
-        print("\nBenchmarks:")
-        for b in benchmark_group:
+        all_effective = set()
+        for p in model_paths:
+            all_effective.update(benchmarks_for_checkpoint(p, benchmark_group))
+        print("\nBenchmarks (effective per checkpoint, _ru excluded for non-original/non-ru-vocab):")
+        for b in sorted(all_effective):
             print(f"  {b}")
-        total = len(model_paths) * len(benchmark_group)
+        total = sum(len(benchmarks_for_checkpoint(p, benchmark_group)) for p in model_paths)
         print(f"\nStatistics:")
         print(f"  checkpoints: {len(model_paths)}")
-        print(f"  benchmarks: {len(benchmark_group)}")
+        print(f"  benchmarks (base group): {len(benchmark_group)}")
         print(f"  total (checkpoint, benchmark) pairs: {total}")
         print(f"  would run: {to_run}")
         print(f"  would skip (exists, use --force to re-run): {to_skip}")
@@ -327,9 +337,10 @@ def main() -> None:
         evaluation_dir = model_checkpoint / "evaluation"
         evaluation_dir.mkdir(parents=True, exist_ok=True)
 
+        effective_benchmarks = benchmarks_for_checkpoint(model_checkpoint, benchmark_group)
         hf_model = None  # loaded lazily on first benchmark that needs to run
 
-        for benchmark in benchmark_group:
+        for benchmark in effective_benchmarks:
             out_name = _benchmark_to_filename(benchmark)
             out_path = evaluation_dir / f"{out_name}.json"
             if out_path.exists() and not force:
@@ -341,7 +352,7 @@ def main() -> None:
                     str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16,
                     attn_implementation="flash_attention_2",
                 )
-                print("hf_model", type(hf_model), "benchmark_group", benchmark_group)
+                print("hf_model", type(hf_model), "effective_benchmarks", effective_benchmarks)
 
             evaluation_tracker = NoopEvaluationTracker()
             pipeline_params = PipelineParameters(
@@ -382,7 +393,7 @@ def main() -> None:
 
             print(f"Saved: {out_path}")
 
-        if len(benchmark_group) > 1 and 'full_results' in locals():
+        if len(effective_benchmarks) > 1 and 'full_results' in locals():
             del full_results, results, pipeline, model
 
         if hf_model is not None:
