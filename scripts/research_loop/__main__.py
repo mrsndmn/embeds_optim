@@ -217,13 +217,10 @@ def _run_experiment_worker_async(
             idx = 0
         for name in DEFAULT_STAGES[idx:]:
             state.completed_stages.pop(name, None)
+        state.current_stage = restart_from
         if pending_jobs and pending_jobs_stage in ("training", "evaluation"):
-            state.current_stage = pending_jobs_stage
             state.pending_jobs = list(pending_jobs)
-        elif state.pending_jobs and restart_from in ("training", "evaluation"):
-            state.current_stage = restart_from
         else:
-            state.current_stage = None
             state.pending_jobs = []
         state.save(workdir)
         logger.info(

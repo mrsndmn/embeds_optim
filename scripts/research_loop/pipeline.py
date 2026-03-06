@@ -250,11 +250,10 @@ class ResearchPipeline:
                 pass
             for name in stage_names_from_restart:
                 state.completed_stages.pop(name, None)
-            state.current_stage = None
+            state.current_stage = restart_from
             state.pending_jobs = []
             if pending_jobs and pending_jobs_stage in ("training", "evaluation"):
                 state.pending_jobs = list(pending_jobs)
-                state.current_stage = pending_jobs_stage
             state.save(ctx.workdir)
         logger.info(
             "Mid-pipeline update: restart from %s with new description (len=%d)%s",
