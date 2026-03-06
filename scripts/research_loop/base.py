@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import subprocess
 import sys
 from abc import ABC, abstractmethod
@@ -98,6 +99,18 @@ def stage_result_from_dict(d: Dict[str, Any]) -> StageResult:
         final_output=d.get("final_output", ""),
         extra=d.get("extra", {}),
     )
+
+
+# ---------------------------------------------------------------------------
+# Pipeline update interrupt (mid-pipeline /experiment_changes)
+# ---------------------------------------------------------------------------
+
+class PipelineUpdateInterrupt(Exception):
+    """Raised when a new /experiment_changes arrives during a blocking operation."""
+
+    def __init__(self, update: dict) -> None:
+        self.update = update
+        super().__init__(f"Pipeline update: {update.get('type', 'unknown')}")
 
 
 # ---------------------------------------------------------------------------
@@ -280,6 +293,26 @@ class PipelineContext:
 
         # Current experiment slug being worked on (set by planning stage)
         self.current_experiment_slug: Optional[str] = None
+
+        # Optional: queue for mid-pipeline updates (bot -> experiment worker)
+        self.update_queue: Optional[Any] = None  # multiprocessing.Queue
+        self.telegram_token: str = ""
+        self.telegram_chat_id: str = ""
+
+    def check_for_update(self) -> Optional[Dict[str, Any]]:
+        """Non-blocking check for pending updates. Returns update dict or None."""
+        if self.update_queue is None:
+            return None
+        try:
+            return self.update_queue.get_nowait()
+        except queue.Empty:
+            return None
+
+    def check_for_update_or_raise(self) -> None:
+        """If a pending update exists, raise PipelineUpdateInterrupt(update)."""
+        update = self.check_for_update()
+        if update is not None:
+            raise PipelineUpdateInterrupt(update)
 
     def log_action(self, msg: str) -> None:
         self.action_log.append(msg)

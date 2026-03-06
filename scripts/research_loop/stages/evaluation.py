@@ -92,11 +92,13 @@ class EvaluationStage(PipelineStage):
                 ctx.state.pending_jobs = list(job_names)
                 ctx.state.save(ctx.workdir)
 
-        # 3. Poll until completion
+        # 3. Poll until completion (check_interrupt allows mid-pipeline /experiment_changes)
+        check_interrupt = getattr(ctx, "check_for_update_or_raise", None)
         poll_results = ctx.job_tracker.poll_jobs(
             job_names,
             poll_interval=ctx.poll_interval,
             timeout=ctx.job_timeout,
+            check_interrupt=check_interrupt,
         )
 
         succeeded = [jn for jn, r in poll_results.items() if r["success"]]

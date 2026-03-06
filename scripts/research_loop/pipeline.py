@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import queue
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 from .base import (
     PipelineContext,
     PipelineStage,
     PipelineState,
+    PipelineUpdateInterrupt,
     StageResult,
     StageStatus,
     stage_result_from_dict,
@@ -24,6 +26,30 @@ class ResearchPipeline:
 
     def __init__(self, stages: List[PipelineStage]):
         self.stages = stages
+
+    async def _handle_mid_pipeline_update(
+        self,
+        ctx: PipelineContext,
+        update: Dict[str, Any],
+        all_results: Dict[str, StageResult],
+        last_completed_stage: Optional[str],
+    ) -> Tuple[str, str]:
+        """Process a mid-pipeline update: call agent to get restart stage and new description."""
+        new_changes = (update.get("desc") or "").strip() or ctx.experiment_changes
+        completed_names = list(ctx.state.completed_stages.keys()) if ctx.state else []
+        state_summary_parts = [
+            f"Current experiment_changes: {ctx.experiment_changes!r}",
+            f"Completed stages: {', '.join(completed_names)}",
+        ]
+        if last_completed_stage:
+            state_summary_parts.append(f"Last completed stage: {last_completed_stage}")
+        if ctx.state and ctx.state.current_stage:
+            state_summary_parts.append(f"Current stage (in progress): {ctx.state.current_stage}")
+        state_summary = "\n".join(state_summary_parts)
+        restart_from, new_desc = await ctx.agent.determine_pipeline_restart(
+            state_summary, new_changes, completed_names,
+        )
+        return (restart_from, new_desc)
 
     async def run(self, ctx: PipelineContext) -> Dict[str, StageResult]:
         all_results: Dict[str, StageResult] = {}
@@ -50,6 +76,25 @@ class ResearchPipeline:
                         "Stage '%s' completed: %s — %s",
                         stage.name, result.status.value, result.message,
                     )
+                    # Check for mid-pipeline update after resumed stage
+                    update = ctx.check_for_update()
+                    if update is not None:
+                        while ctx.update_queue is not None:
+                            try:
+                                update = ctx.update_queue.get_nowait()
+                            except queue.Empty:
+                                break
+                        restart_from, new_desc = await self._handle_mid_pipeline_update(
+                            ctx, update, all_results, stage.name,
+                        )
+                        self._apply_restart(ctx, restart_from, new_desc)
+                        idx = next(
+                            (i for i, s in enumerate(self.stages) if s.name == restart_from),
+                            -1,
+                        )
+                        new_stages = self.stages[idx:] if idx >= 0 else self.stages
+                        sub_pipeline = ResearchPipeline(stages=new_stages)
+                        return await sub_pipeline.run(ctx)
                     continue
 
             logger.info("=" * 60)
@@ -67,7 +112,28 @@ class ResearchPipeline:
                     state.pending_jobs = []
                 state.save(ctx.workdir)
 
-            result = await self._run_stage_with_retries(stage, ctx)
+            try:
+                result = await self._run_stage_with_retries(stage, ctx)
+            except PipelineUpdateInterrupt as e:
+                update = e.update
+                while ctx.update_queue is not None:
+                    try:
+                        update = ctx.update_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                restart_from, new_desc = await self._handle_mid_pipeline_update(
+                    ctx, update, all_results, None,
+                )
+                self._apply_restart(ctx, restart_from, new_desc)
+                new_stages = self.stages
+                idx = next(
+                    (i for i, s in enumerate(self.stages) if s.name == restart_from),
+                    -1,
+                )
+                new_stages = self.stages[idx:] if idx >= 0 else self.stages
+                sub_pipeline = ResearchPipeline(stages=new_stages)
+                return await sub_pipeline.run(ctx)
+
             all_results[stage.name] = result
             ctx.stage_results[stage.name] = result
 
@@ -93,12 +159,51 @@ class ResearchPipeline:
                 logger.info(
                     "Stage '%s' skipped: %s", stage.name, result.message,
                 )
+                # Check for mid-pipeline update
+                update = ctx.check_for_update()
+                if update is not None:
+                    while ctx.update_queue is not None:
+                        try:
+                            update = ctx.update_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                    restart_from, new_desc = await self._handle_mid_pipeline_update(
+                        ctx, update, all_results, stage.name,
+                    )
+                    self._apply_restart(ctx, restart_from, new_desc)
+                    idx = next(
+                        (i for i, s in enumerate(self.stages) if s.name == restart_from),
+                        -1,
+                    )
+                    new_stages = self.stages[idx:] if idx >= 0 else self.stages
+                    sub_pipeline = ResearchPipeline(stages=new_stages)
+                    return await sub_pipeline.run(ctx)
                 continue
 
             logger.info(
                 "Stage '%s' completed: %s — %s",
                 stage.name, result.status.value, result.message,
             )
+
+            # Check for mid-pipeline update after successful stage
+            update = ctx.check_for_update()
+            if update is not None:
+                while ctx.update_queue is not None:
+                    try:
+                        update = ctx.update_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                restart_from, new_desc = await self._handle_mid_pipeline_update(
+                    ctx, update, all_results, stage.name,
+                )
+                self._apply_restart(ctx, restart_from, new_desc)
+                idx = next(
+                    (i for i, s in enumerate(self.stages) if s.name == restart_from),
+                    -1,
+                )
+                new_stages = self.stages[idx:] if idx >= 0 else self.stages
+                sub_pipeline = ResearchPipeline(stages=new_stages)
+                return await sub_pipeline.run(ctx)
 
         logger.info("=" * 60)
         logger.info("PIPELINE FINISHED")
@@ -110,6 +215,35 @@ class ResearchPipeline:
             PipelineState.clear(ctx.workdir)
 
         return all_results
+
+    def _apply_restart(
+        self,
+        ctx: PipelineContext,
+        restart_from: str,
+        new_desc: str,
+    ) -> None:
+        """Update context and state for restart from given stage."""
+        ctx.experiment_changes = new_desc
+        if ctx.agent is not None:
+            ctx.agent.experiment_changes = new_desc
+        state = ctx.state
+        if state is not None:
+            state.experiment_changes = new_desc
+            stage_names_from_restart = [s.name for s in self.stages]
+            try:
+                idx = stage_names_from_restart.index(restart_from)
+                stage_names_from_restart = stage_names_from_restart[idx:]
+            except ValueError:
+                pass
+            for name in stage_names_from_restart:
+                state.completed_stages.pop(name, None)
+            state.current_stage = None
+            state.pending_jobs = []
+            state.save(ctx.workdir)
+        logger.info(
+            "Mid-pipeline update: restart from %s with new description (len=%d)",
+            restart_from, len(new_desc),
+        )
 
     # ------------------------------------------------------------------
 
@@ -132,6 +266,9 @@ class ResearchPipeline:
 
             try:
                 result = await stage.execute(ctx)
+            except PipelineUpdateInterrupt:
+                # Mid-pipeline /experiment_changes: do not debug, let run() handle restart
+                raise
             except TimeoutError as exc:
                 result = StageResult(
                     status=StageStatus.FAILED, message=f"Timeout: {exc}",

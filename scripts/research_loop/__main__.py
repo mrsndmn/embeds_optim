@@ -14,10 +14,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import multiprocessing
 import os
+import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 import dotenv
 
@@ -37,7 +39,10 @@ from .telegram_notify import (
     HELP_MESSAGE,
     parse_experiment_changes_command,
     parse_help_command,
+    parse_kill_command,
+    parse_kill_q_command,
     parse_q_command,
+    parse_status_command,
     send_telegram_reply,
     send_telegram_reply_markdown,
     set_message_reaction,
@@ -95,6 +100,249 @@ STAGE_MAP = {
     "results": ResultsStage,
     "analysis": AnalysisStage,
 }
+
+
+def _run_experiment_worker_async(
+    workdir: str,
+    python_executable: str,
+    experiment_slug: str,
+    experiment_changes: str,
+    experiment_goal: str,
+    profile: str,
+    poll_interval: int,
+    job_timeout: int,
+    max_retries: int,
+    update_queue: Any,
+    telegram_token: str,
+    telegram_chat_id: str,
+    resume_from_state: bool = False,
+) -> None:
+    """Async entry point for the experiment worker (run inside new process).
+
+    If resume_from_state is True, or if state file exists and experiment_slug
+    matches, load state and continue from where it left off. Otherwise start
+    fresh (clear and create new state).
+    """
+    setup_logging(verbose=True)
+    state = PipelineState.load(workdir)
+    if resume_from_state or (state is not None and state.experiment_slug == experiment_slug):
+        # Respect existing state: resume pipeline (e.g. after bot restart)
+        if state is None:
+            state = PipelineState(
+                experiment_slug=experiment_slug,
+                experiment_changes=experiment_changes,
+                experiment_goal=experiment_goal or "",
+                stages=[s.name for s in resolve_stages(DEFAULT_STAGES, skip=[], start_from=None)],
+            )
+        else:
+            if experiment_changes:
+                state.experiment_changes = experiment_changes
+            if experiment_goal:
+                state.experiment_goal = experiment_goal
+            state.save(workdir)
+        logger.info(
+            "Resuming from state: experiment=%s current_stage=%s completed=%s pending_jobs=%s",
+            state.experiment_slug,
+            state.current_stage,
+            list(state.completed_stages.keys()),
+            state.pending_jobs,
+        )
+    else:
+        # Fresh run: clear and create new state
+        PipelineState.clear(workdir)
+        stages_resolved = resolve_stages(DEFAULT_STAGES, skip=[], start_from=None)
+        state = PipelineState(
+            experiment_slug=experiment_slug,
+            experiment_changes=experiment_changes,
+            experiment_goal=experiment_goal or "",
+            stages=[s.name for s in stages_resolved],
+        )
+        state.save(workdir)
+    ctx = PipelineContext(
+        workdir=workdir,
+        python_executable=python_executable,
+        profile=profile,
+        poll_interval=poll_interval,
+        job_timeout=job_timeout,
+        max_retries=max_retries,
+        experiment_goal=state.experiment_goal,
+        experiment_changes=state.experiment_changes,
+    )
+    ctx.job_tracker = JobTracker(profile=profile)
+    ctx.agent = AgentHelper(
+        workdir=workdir,
+        python_executable=python_executable,
+        experiment_changes=ctx.experiment_changes,
+    )
+    ctx.state = state
+    ctx.current_experiment_slug = state.experiment_slug
+    ctx.update_queue = update_queue
+    ctx.telegram_token = telegram_token
+    ctx.telegram_chat_id = telegram_chat_id
+    stages = [STAGE_MAP[n]() for n in state.stages]
+    pipeline = ResearchPipeline(stages=stages)
+    try:
+        asyncio.run(pipeline.run(ctx))
+    finally:
+        if ctx.agent is not None:
+            asyncio.run(ctx.agent.close_session())
+
+
+def run_experiment_worker(
+    workdir: str,
+    python_executable: str,
+    experiment_slug: str,
+    experiment_changes: str,
+    experiment_goal: str,
+    profile: str,
+    poll_interval: int,
+    job_timeout: int,
+    max_retries: int,
+    update_queue: Any,
+    telegram_token: str,
+    telegram_chat_id: str,
+    resume_from_state: bool = False,
+) -> None:
+    """Process entry point: run the pipeline in a child process (picklable)."""
+    try:
+        _run_experiment_worker_async(
+            workdir=workdir,
+            python_executable=python_executable,
+            experiment_slug=experiment_slug,
+            experiment_changes=experiment_changes,
+            experiment_goal=experiment_goal,
+            profile=profile,
+            poll_interval=poll_interval,
+            job_timeout=job_timeout,
+            max_retries=max_retries,
+            update_queue=update_queue,
+            telegram_token=telegram_token or "",
+            telegram_chat_id=telegram_chat_id or "",
+            resume_from_state=resume_from_state,
+        )
+    except Exception as e:
+        logger = logging.getLogger("pipeline")
+        logger.exception("Experiment worker failed: %s", e)
+        raise
+
+
+def run_q_worker(
+    workdir: str,
+    python_executable: str,
+    question: str,
+    message_id: int,
+    telegram_token: str,
+    telegram_chat_id: str,
+) -> None:
+    """Process entry point: answer /q and send reply (picklable)."""
+    setup_logging(verbose=True)
+    ctx = PipelineContext(
+        workdir=workdir,
+        python_executable=python_executable,
+        experiment_changes="",
+    )
+    ctx.agent = AgentHelper(
+        workdir=workdir,
+        python_executable=python_executable,
+        experiment_changes="",
+    )
+    try:
+        response = asyncio.run(
+            ctx.agent.answer_question(
+                question,
+                langfuse_context={"operation": "telegram_q"},
+            ),
+        )
+        send_telegram_reply_markdown(
+            telegram_token,
+            telegram_chat_id,
+            response or "(no response)",
+            reply_to_message_id=message_id,
+        )
+    except Exception as exc:
+        logging.getLogger("pipeline").exception("Q worker failed: %s", exc)
+        send_telegram_reply(
+            telegram_token,
+            telegram_chat_id,
+            f"Error: {exc!s}",
+            reply_to_message_id=message_id,
+        )
+    finally:
+        asyncio.run(ctx.agent.close_session())
+
+
+def _state_indicates_in_progress(state: PipelineState) -> bool:
+    """True if state file suggests the pipeline was interrupted (e.g. bot restart)."""
+    if state.current_stage is not None:
+        return True
+    if state.pending_jobs:
+        return True
+    # Completed all stages means pipeline finished; state would be cleared on next run
+    if state.stages and set(state.completed_stages) < set(state.stages):
+        return True
+    return False
+
+
+def _format_status(
+    workdir: str,
+    experiment_proc: Optional[multiprocessing.Process],
+    q_proc: Optional[multiprocessing.Process],
+    experiment_slug: str,
+) -> str:
+    """Build /status message: pipeline state, q state, git hash and branch."""
+    lines: List[str] = []
+    if experiment_proc is not None and experiment_proc.is_alive():
+        state = PipelineState.load(workdir)
+        if state is not None:
+            elapsed = ""
+            if state.started_at:
+                try:
+                    from datetime import datetime, timezone
+                    start = datetime.fromisoformat(state.started_at.replace("Z", "+00:00"))
+                    delta = datetime.now(timezone.utc) - start
+                    total_sec = int(delta.total_seconds())
+                    h, r = divmod(total_sec, 3600)
+                    m, s = divmod(r, 60)
+                    elapsed = f", elapsed {h}h {m}m {s}s"
+                except Exception:
+                    pass
+            lines.append(
+                f"Pipeline: running (stage: {state.current_stage or '—'}, "
+                f"attempt {state.current_attempt}{elapsed})"
+            )
+            lines.append(f"Experiment: {state.experiment_slug}")
+            if state.experiment_changes:
+                changes = state.experiment_changes.strip()
+                if len(changes) > 350:
+                    changes = changes[:347] + "..."
+                lines.append(f"Experiment changes: {changes}")
+            else:
+                lines.append("Experiment changes: —")
+        else:
+            lines.append("Pipeline: running")
+            lines.append(f"Experiment: {experiment_slug}")
+    else:
+        lines.append("Pipeline: idle")
+        lines.append(f"Experiment: {experiment_slug}")
+    if q_proc is not None and q_proc.is_alive():
+        lines.append("Q handler: running")
+    else:
+        lines.append("Q handler: idle")
+    try:
+        rev = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=workdir,
+            text=True,
+        ).strip()
+        branch = subprocess.check_output(
+            ["git", "branch", "--show-current"],
+            cwd=workdir,
+            text=True,
+        ).strip()
+        lines.append(f"Git: {rev} (branch: {branch})")
+    except Exception:
+        lines.append("Git: —")
+    return "\n".join(lines)
 
 
 def build_args() -> argparse.Namespace:
@@ -364,107 +612,170 @@ async def async_main() -> None:
     else:
         logger.info("\n\nNo changes requested, polling for Telegram commands...")
 
-        # Build context and agent for polling (used by /experiment_changes and /q)
-        ctx = PipelineContext(
-            workdir=workdir,
-            python_executable=python_executable,
-            profile=args.profile,
-            poll_interval=args.poll_interval,
-            job_timeout=args.job_timeout,
-            max_retries=args.max_retries,
-            experiment_goal=args.experiment_goal,
-            experiment_changes="",
-        )
-        ctx.job_tracker = JobTracker(profile=args.profile)
-        ctx.agent = AgentHelper(
-            workdir=workdir,
-            python_executable=python_executable,
-            experiment_changes=ctx.experiment_changes,
-        )
-        ctx.current_experiment_slug = args.experiment_slug
-
-        token = os.environ.get("TELEGRAM_BOT_TOKEN")
-        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+        token = os.environ.get("TELEGRAM_BOT_TOKEN") or ""
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID") or ""
         admin_user_ids = get_telegram_admin_user_ids()
         if admin_user_ids:
             logger.info("Telegram command whitelist: %s", sorted(admin_user_ids))
 
-        try:
-            # Prime offset so we only process messages sent after pipeline started
-            offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
-            poll_timeout = 30
-            while True:
-                offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
-                for text, message_id, user_id in messages:
-                    if admin_user_ids and str(user_id) not in admin_user_ids:
-                        logger.debug("Ignoring message from non-admin user_id=%s", user_id)
-                        continue
+        update_queue: Optional[multiprocessing.Queue] = None
+        experiment_proc: Optional[multiprocessing.Process] = None
+        q_proc: Optional[multiprocessing.Process] = None
 
-                    if parse_help_command(text):
+        # If state file indicates pipeline was in progress (e.g. bot restarted), resume it
+        startup_state = PipelineState.load(workdir)
+        if (
+            startup_state is not None
+            and _state_indicates_in_progress(startup_state)
+            and startup_state.experiment_slug == args.experiment_slug
+        ):
+            logger.info(
+                "Resuming in-progress pipeline on startup: experiment=%s current_stage=%s",
+                startup_state.experiment_slug,
+                startup_state.current_stage,
+            )
+            update_queue = multiprocessing.Queue()
+            experiment_proc = multiprocessing.Process(
+                target=run_experiment_worker,
+                args=(
+                    workdir,
+                    python_executable,
+                    startup_state.experiment_slug,
+                    startup_state.experiment_changes,
+                    startup_state.experiment_goal,
+                    args.profile,
+                    args.poll_interval,
+                    args.job_timeout,
+                    args.max_retries,
+                    update_queue,
+                    token,
+                    chat_id,
+                    True,  # resume_from_state
+                ),
+            )
+            experiment_proc.start()
+
+        # Prime offset so we only process messages sent after pipeline started
+        offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
+        poll_timeout = 30
+        while True:
+            if experiment_proc is not None and not experiment_proc.is_alive():
+                experiment_proc.join()
+                experiment_proc = None
+            if q_proc is not None and not q_proc.is_alive():
+                q_proc.join()
+                q_proc = None
+
+            offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
+            for text, message_id, user_id in messages:
+                if admin_user_ids and str(user_id) not in admin_user_ids:
+                    logger.debug("Ignoring message from non-admin user_id=%s", user_id)
+                    continue
+
+                if parse_help_command(text):
+                    send_telegram_reply(
+                        token, chat_id, HELP_MESSAGE.strip(),
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                if parse_kill_command(text):
+                    if experiment_proc is not None and experiment_proc.is_alive():
+                        experiment_proc.terminate()
+                        experiment_proc.join(timeout=10)
+                        experiment_proc = None
+                    PipelineState.clear(workdir)
+                    send_telegram_reply(
+                        token, chat_id, "Experiment handler killed and state cleaned.",
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                if parse_kill_q_command(text):
+                    if q_proc is not None and q_proc.is_alive():
+                        q_proc.terminate()
+                        q_proc.join(timeout=10)
+                        q_proc = None
+                    send_telegram_reply(
+                        token, chat_id, "Q handler killed.",
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                if parse_status_command(text):
+                    status_text = _format_status(
+                        workdir, experiment_proc, q_proc, args.experiment_slug,
+                    )
+                    send_telegram_reply(
+                        token, chat_id, status_text,
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                question = parse_q_command(text)
+                if question is not None:
+                    if q_proc is not None and q_proc.is_alive():
                         send_telegram_reply(
-                            token, chat_id, HELP_MESSAGE.strip(),
+                            token, chat_id,
+                            "A /q is already running. Use /kill_q to stop it.",
                             reply_to_message_id=message_id,
                         )
-                        continue
-
-                    question = parse_q_command(text)
-                    if question is not None:
+                    else:
                         set_message_reaction(token, chat_id, message_id)
                         logger.info("Received /q: %s", question[:200])
-                        try:
-                            response = await ctx.agent.answer_question(
+                        q_proc = multiprocessing.Process(
+                            target=run_q_worker,
+                            args=(
+                                workdir,
+                                python_executable,
                                 question,
-                                langfuse_context={"operation": "telegram_q"},
-                            )
-                            send_telegram_reply_markdown(
-                                token, chat_id, response or "(no response)",
-                                reply_to_message_id=message_id,
-                            )
-                        except Exception as exc:
-                            logger.exception("Agent /q failed: %s", exc)
-                            send_telegram_reply(
-                                token, chat_id, f"Error: {exc!s}",
-                                reply_to_message_id=message_id,
-                            )
-                        continue
+                                message_id,
+                                token,
+                                chat_id,
+                            ),
+                        )
+                        q_proc.start()
+                    continue
 
-                    desc = parse_experiment_changes_command(text)
-                    if desc is None:
-                        continue
+                desc = parse_experiment_changes_command(text)
+                if desc is not None:
                     set_message_reaction(token, chat_id, message_id)
                     logger.info("Received /experiment_changes: %s", desc[:200])
-                    ctx.experiment_changes = desc
-                    ctx.agent.experiment_changes = desc
-                    # Create fresh state for this request so pipeline is resumable
-                    stages_resolved = resolve_stages(
-                        DEFAULT_STAGES,
-                        skip=[],
-                        start_from=None,
-                    )
-                    state_rerun = PipelineState(
-                        experiment_slug=ctx.current_experiment_slug or "",
-                        experiment_changes=desc,
-                        experiment_goal=ctx.experiment_goal or "",
-                        stages=[s.name for s in stages_resolved],
-                    )
-                    state_rerun.save(ctx.workdir)
-                    ctx.state = state_rerun
-                    stages_rerun = stages_resolved
-                    logger.info(
-                        "Rerunning all default stages: %s",
-                        " -> ".join([s.name for s in stages_rerun]),
-                    )
-                    pipeline_rerun = ResearchPipeline(stages=stages_rerun)
-                    results_rerun = await pipeline_rerun.run(ctx)
-                    any_failed = any(
-                        r.status == StageStatus.FAILED for r in results_rerun.values()
-                    )
-                    if any_failed:
-                        logger.error("Rerun finished with failures")
+                    if experiment_proc is not None and experiment_proc.is_alive():
+                        if update_queue is not None:
+                            update_queue.put({
+                                "type": "experiment_changes",
+                                "desc": desc,
+                                "message_id": message_id,
+                                "user_id": user_id,
+                            })
+                        send_telegram_reply(
+                            token, chat_id,
+                            "Update queued for running pipeline.",
+                            reply_to_message_id=message_id,
+                        )
                     else:
-                        logger.info("Rerun finished successfully")
-        finally:
-            await ctx.agent.close_session()
+                        update_queue = multiprocessing.Queue()
+                        experiment_proc = multiprocessing.Process(
+                            target=run_experiment_worker,
+                            args=(
+                                workdir,
+                                python_executable,
+                                args.experiment_slug,
+                                desc,
+                                args.experiment_goal,
+                                args.profile,
+                                args.poll_interval,
+                                args.job_timeout,
+                                args.max_retries,
+                                update_queue,
+                                token,
+                                chat_id,
+                                False,  # resume_from_state: new /experiment_changes
+                            ),
+                        )
+                        experiment_proc.start()
+                    continue
 
 
 def main() -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from mls.manager.job.utils import (
     FINAL_JOB_STATUSES,
@@ -67,11 +67,14 @@ class JobTracker:
         job_names: List[str],
         poll_interval: int = 30,
         timeout: int = 86400,
+        check_interrupt: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Dict[str, Any]]:
         """Block until every job in *job_names* reaches a final status.
 
         Returns ``{job_name: {"status": str, "success": bool}}``.
         Raises ``TimeoutError`` if *timeout* seconds elapse.
+        If *check_interrupt* is set, it is called during sleep; it may raise
+        (e.g. ``PipelineUpdateInterrupt``) to abort polling.
         """
         remaining = set(job_names)
         results: Dict[str, Dict[str, Any]] = {}
@@ -118,6 +121,9 @@ class JobTracker:
                     "Still waiting for %d job(s) — next poll in %ds (elapsed %.0fs)",
                     len(remaining), poll_interval, time.monotonic() - start,
                 )
-                time.sleep(poll_interval)
+                for _ in range(poll_interval):
+                    time.sleep(1)
+                    if check_interrupt is not None:
+                        check_interrupt()
 
         return results

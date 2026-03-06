@@ -10,6 +10,7 @@ For one-shot tasks (hypothesis generation, result analysis) the simpler
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import shlex
@@ -1174,3 +1175,86 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
             return (response, final_output)
         finally:
             await self.close_session()
+
+    async def determine_pipeline_restart(
+        self,
+        state_summary: str,
+        new_changes: str,
+        completed_stage_names: List[str],
+    ) -> Tuple[str, str]:
+        """Determine from which stage to restart and rewrite experiment description.
+
+        Given current pipeline state and user-requested changes, returns
+        (restart_from_stage_name, rewritten_experiment_changes).
+        """
+        stages_list = (
+            "planning, coding, testing, review, training, evaluation, results, analysis"
+        )
+        prompt = f"""\
+The research pipeline is running. The user sent a new /experiment_changes request
+while the pipeline was in progress. We need to decide from which stage to restart
+and how to merge the new request with the current experiment description.
+
+## Pipeline stages (in order)
+
+{stages_list}
+
+- **planning**: create/update experiment plan in experiments/<slug>.md
+- **coding**: implement code changes
+- **testing**: run tests
+- **review**: code review
+- **training**: launch and wait for MLS training jobs
+- **evaluation**: launch and wait for evaluation jobs
+- **results**: aggregate results table
+- **analysis**: analyze results and update experiment plan
+
+## Current pipeline state
+
+{state_summary}
+
+## Completed stages so far
+
+{', '.join(completed_stage_names) or '(none)'}
+
+## New user-requested changes
+
+{new_changes}
+
+## Your task
+
+1. Decide from which stage the pipeline should restart. Consider: if the user
+   asks for code or config changes, restart from "coding" or "planning"; if
+   they only ask to re-run evaluation, "evaluation" may suffice; if they
+   change the hypothesis, restart from "planning".
+2. Rewrite the experiment description (experiment_changes) by merging the
+   current context with the new user request. The result should be a single
+   coherent description that incorporates both the existing state and the
+   new changes.
+
+Respond with a single JSON object (no markdown, no code fence), exactly:
+
+{{"restart_from": "<stage_name>", "experiment_changes": "<merged description>"}}
+
+Use one of the stage names: {stages_list}. The experiment_changes must be
+plain text, one or more sentences describing what to do.
+"""
+        response = await self.run_oneshot(
+            prompt,
+            langfuse_context={"operation": "determine_pipeline_restart"},
+        )
+        # Parse JSON from response (may be wrapped in text)
+        response = response.strip()
+        # Try to find JSON object
+        start = response.find("{")
+        end = response.rfind("}") + 1
+        if start >= 0 and end > start:
+            try:
+                data = json.loads(response[start:end])
+                restart_from = data.get("restart_from", "planning")
+                experiment_changes = data.get("experiment_changes", new_changes)
+                if restart_from not in [s.strip() for s in stages_list.split(",")]:
+                    restart_from = "planning"
+                return (restart_from.strip(), experiment_changes.strip())
+            except json.JSONDecodeError as e:
+                self._log.warning("Failed to parse determine_pipeline_restart JSON: %s", e)
+        return ("planning", new_changes)

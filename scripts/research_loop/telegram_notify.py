@@ -26,6 +26,12 @@ CMD_EXPERIMENT_CHANGES = "/experiment_changes"
 CMD_Q = "/q"
 # Show help for bot commands
 CMD_HELP = "/help"
+# Kill the running /experiment_changes handler and clear its state
+CMD_KILL = "/kill"
+# Kill the running /q handler
+CMD_KILL_Q = "/kill_q"
+# Show status of running agents and git commit
+CMD_STATUS = "/status"
 
 # Reaction to set on the message when /experiment_changes is received (eyes emoji)
 REACTION_EYES = "👀"
@@ -564,6 +570,24 @@ def parse_q_command(text: str) -> Optional[str]:
     return rest
 
 
+def parse_kill_command(text: str) -> bool:
+    """True if text is /kill or /kill ..."""
+    t = text.strip()
+    return t == CMD_KILL or t.startswith(CMD_KILL + " ")
+
+
+def parse_kill_q_command(text: str) -> bool:
+    """True if text is /kill_q or /kill_q ..."""
+    t = text.strip()
+    return t == CMD_KILL_Q or t.startswith(CMD_KILL_Q + " ")
+
+
+def parse_status_command(text: str) -> bool:
+    """True if text is /status or /status ..."""
+    t = text.strip()
+    return t == CMD_STATUS or t.startswith(CMD_STATUS + " ")
+
+
 def get_telegram_admin_user_ids() -> Set[str]:
     """Return set of Telegram user IDs allowed to run commands (from TELEGRAM_ADMIN_USER_ID)."""
     raw = os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()
@@ -576,4 +600,7 @@ HELP_MESSAGE = """\
 /help — show this message
 /experiment_changes <description> — request changes and rerun the pipeline (planning → … → analysis)
 /q <question> — ask the agent any question about the experiment report or codebase
+/kill — stop the /experiment_changes handler and clear its state
+/kill_q — stop the /q handler
+/status — show running agents, pipeline state, and git commit
 """
