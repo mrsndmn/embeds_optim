@@ -331,9 +331,11 @@ class TestRuVocabExperimentsConfig:
                         "embeddings_lm_head jobs should have weight_decay=0.01"
                     )
                 elif "--optimized_params embeddings_linear_projection_pretrained" in args:
-                    # Jobs 47-48: Projection with lower LR and higher WD
-                    assert "--learning_rate 5e-06" in args or "--learning_rate 5e-6" in args, (
-                        "projection jobs should have learning_rate=5e-06 (10× lower)"
+                    # Jobs 47-48: Projection with SAME LR as direct (5e-5), not lower (5e-6)
+                    # Per user instructions: "IMPORTANT: For the low-dim projection jobs (Jobs 47-48),
+                    # do NOT override the learning rate to 5e-6. Use the default learning rate of 5e-5"
+                    assert "--learning_rate 5e-05" in args or "--learning_rate 5e-5" in args, (
+                        "projection jobs should use default learning_rate=5e-05 (same as direct training)"
                     )
                     assert "--weight_decay 0.1" in args, (
                         "projection jobs should have weight_decay=0.1"

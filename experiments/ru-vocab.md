@@ -29,7 +29,7 @@ Both start from pretrained Llama-3.2-1B checkpoints with extended vocabularies a
   - `limit_dataset_items`: 0 (no limit, full dataset)
   - `dataset`: `fineweb_edu_translated_ru`
   - `optimized_params`: `embeddings_lm_head` (train embed_tokens + lm_head, freeze backbone)
-  - `learning_rate`: 5e-5 (default)
+  - `learning_rate`: 3e-4 (default)
   - `weight_decay`: 0.01 (default)
 - **Artifact paths:** `artifacts/experiments/ru-vocab/<model_name>/checkpoint-<step>/`
 
@@ -58,7 +58,7 @@ Use existing `optimized_params="embeddings_linear_projection_pretrained"` mode f
 1. Freezes all model parameters including the pretrained high_dim embeddings (original embed_tokens)
 2. Creates a composite embedding module: `inputs_embeds = linear(low_dim_embed(input_ids)) + high_dim_embed(input_ids)`
 3. Initializes `low_dim_embed` and `linear` with near-zero values (std=1e-5) to avoid catastrophic interference
-4. Trains only `low_dim_embed` and `linear` with lower learning rate (5e-6) and weight decay on the linear layer (0.1)
+4. Trains only `low_dim_embed` and `linear` with weight decay on the linear layer (0.1)
 
 The projection architecture is already implemented in `src/my/models/llama/modeling_llama.py` and `src/my/trainer/build_model_tokenizer.py`.
 
@@ -80,7 +80,7 @@ The projection architecture is already implemented in `src/my/models/llama/model
 - `limit_dataset_items`: 0 (no limit)
 - `dataset`: `fineweb_edu_translated_ru`
 - `optimized_params`: `embeddings_lm_head`
-- `learning_rate`: 5e-5
+- `learning_rate`: 3e-4
 - `weight_decay`: 0.01
 
 | # | Description | Base model | Tokenizer | Dataset | optimized_params | num_gpus | instance_type | total_batch_size (seqs) | token_batch_size | grad_accum | per_device_bs | max_sequence_length | max_steps | warmup_steps |
@@ -92,7 +92,7 @@ The projection architecture is already implemented in `src/my/models/llama/model
 
 **Jobs 45–46 (embeddings + lm_head):** Direct training of input embeddings (embed_tokens) and output projection (lm_head) for the extended Russian vocabulary. This is the baseline approach.
 
-**Jobs 47–48 (low-dim projection):** Use the linear projection architecture from the `linear-projection-embeddings-poc` experiment with `low_dim=2048`. This tests whether the projection approach provides benefits for Russian vocabulary adaptation beyond direct embedding training. Config: pretrained high_dim embeddings (frozen), near-zero init for low_dim embeddings and linear projection (std=1e-5), `optimized_params=embeddings_linear_projection_pretrained`, `embedding_low_dim=2048`, `learning_rate=5e-6` (10× lower), `weight_decay=0.1` (applied to linear projection).
+**Jobs 47–48 (low-dim projection):** Use the linear projection architecture from the `linear-projection-embeddings-poc` experiment with `low_dim=2048`. This tests whether the projection approach provides benefits for Russian vocabulary adaptation beyond direct embedding training. Config: pretrained high_dim embeddings (frozen), near-zero init for low_dim embeddings and linear projection (std=1e-5), `optimized_params=embeddings_linear_projection_pretrained`, `embedding_low_dim=2048`, `weight_decay=0.1` (applied to linear projection).
 
 **To be implemented in `scripts/jobs/run_training.py`** as `ru_vocab_experiments()`; output dirs under `artifacts/experiments_in_progress/ru-vocab/<model_slug>_<description_short>_<cmd_hash>`.
 
@@ -156,4 +156,4 @@ The projection architecture is already implemented in `src/my/models/llama/model
 ## Changelog / notes
 
 - 2025-03-06 Plan created: Russian vocabulary adaptation experiment. Finetune Llama 1B with extended Russian vocab (ru-giga and ru-tpro tokenizers) on `fineweb_edu_translated_ru`, training embeddings (embed_tokens) + output projection (lm_head) while freezing backbone. Two jobs: ru-giga (Job 45) and ru-tpro (Job 46). 4 GPUs, 50k steps, 2048 context, 128 seq batch (~262k tokens). Evaluate on both English benchmarks (measure forgetting) and Russian benchmarks (measure acquisition). Checkpoints already exist at `artifacts/experiments/original_models/Llama-3.2-ru-{giga,tpro}-1B`. Changed optimized_params from "embeddings" to "embeddings_lm_head" to properly train both input embeddings and output projection for the extended vocabulary.
-- 2025-03-07 **Added low-dim projection jobs (Jobs 47–48)**: Following the success of the `linear-projection-embeddings-poc` experiment (pretrained-init Jobs 39–41 showed superior knowledge retention vs. direct training), added comparison jobs using the projection architecture with `low_dim=2048` for both ru-giga and ru-tpro tokenizers. Config: `optimized_params=embeddings_linear_projection_pretrained`, `learning_rate=5e-6` (10× lower), `weight_decay=0.1`, near-zero init (std=1e-5) for low_dim embeddings and linear projection. Hypothesis: Projection approach will reduce catastrophic forgetting on English benchmarks while maintaining comparable Russian acquisition vs. direct embedding training (Jobs 45–46). This tests whether projection benefits generalize to cross-lingual vocabulary adaptation.
+- 2025-03-07 **Added low-dim projection jobs (Jobs 47–48)**: Following the success of the `linear-projection-embeddings-poc` experiment (pretrained-init Jobs 39–41 showed superior knowledge retention vs. direct training), added comparison jobs using the projection architecture with `low_dim=2048` for both ru-giga and ru-tpro tokenizers. Config: `optimized_params=embeddings_linear_projection_pretrained`, `weight_decay=0.1`, near-zero init (std=1e-5) for low_dim embeddings and linear projection. Hypothesis: Projection approach will reduce catastrophic forgetting on English benchmarks while maintaining comparable Russian acquisition vs. direct embedding training (Jobs 45–46). This tests whether projection benefits generalize to cross-lingual vocabulary adaptation.
