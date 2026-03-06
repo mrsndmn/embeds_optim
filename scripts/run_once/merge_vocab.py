@@ -1,9 +1,9 @@
 """
-Merge Russian (Cyrillic) vocabulary into an existing LLM.
+Merge Russian (Cyrillic) vocabulary into an existing LLM (default HF causal LMs only).
 
 - Removes all tokens containing Cyrillic from the input model tokenizer.
 - Inserts Cyrillic tokens from ru_vocab_model tokenizer (new IDs appended).
-- Resizes embedding and lm_head to match; new rows initialized randomly.
+- Uses model.resize_token_embeddings(); new token rows are then re-initialized with --init_std.
 - Saves merged_cyrillic_token_ids in model config.
 """
 
@@ -13,14 +13,20 @@ import re
 from pathlib import Path
 
 import torch
-from torch import nn
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizerFast
 from tokenizers import Tokenizer
 
-from my.models.llama.modeling_llama import LlamaLinearProjectionEmbedding
-
 # Cyrillic Unicode range (basic + extended)
 CYRILLIC_PATTERN = re.compile(r"[\u0400-\u04FF]")
+
+# Private Use Area: unique placeholder for removed token IDs so vocab has no holes
+_PLACEHOLDER_PREFIX = "\uE000"
+_PLACEHOLDER_SUFFIX = "\uE001"
+
+
+def _placeholder_token_for_id(tid: int) -> str:
+    """Unique token string for a removed ID so OrderedVocab has no holes."""
+    return f"{_PLACEHOLDER_PREFIX}{tid}{_PLACEHOLDER_SUFFIX}"
 
 
 def has_cyrillic(text: str) -> bool:
@@ -47,71 +53,25 @@ def get_ru_cyrillic_tokens(tokenizer) -> list[tuple[str, int]]:
     return sorted(cyrillic, key=lambda x: x[1])
 
 
-def get_embed_module(model):
-    """Return the main embedding module (embed_tokens)."""
-    return model.model.embed_tokens
-
-
-def resize_embedding(embed_module, new_vocab_size: int, padding_idx: int | None, device, dtype) -> nn.Module:
-    """Create new embedding with same weights for [0, old_size), random for [old_size, new_size)."""
-    if isinstance(embed_module, nn.Embedding):
-        old_weight = embed_module.weight
-        old_size, hidden_size = old_weight.shape
-        std = old_weight.float().std().item()
-        new_weight = torch.empty(new_vocab_size, hidden_size, device=device, dtype=dtype)
-        new_weight[:old_size] = old_weight
-        if new_vocab_size > old_size:
-            nn.init.normal_(new_weight[old_size:], mean=0.0, std=max(std, 1e-5))
-        new_embed = nn.Embedding(new_vocab_size, hidden_size, padding_idx=padding_idx)
-        new_embed.weight.data = new_weight
-        return new_embed
-    if isinstance(embed_module, LlamaLinearProjectionEmbedding):
-        high = embed_module.high_dim_embed
-        low = embed_module.low_dim_embed
-        linear = embed_module.linear
-        old_size = high.weight.shape[0]
-        hidden_size = high.weight.shape[1]
-        low_dim = low.weight.shape[1]
-        pad = getattr(embed_module.high_dim_embed, "padding_idx", None)
-
-        std_high = high.weight.float().std().item()
-        std_low = low.weight.float().std().item()
-
-        new_high = nn.Embedding(new_vocab_size, hidden_size, padding_idx=pad)
-        new_high.weight.data[:old_size] = high.weight
-        if new_vocab_size > old_size:
-            nn.init.normal_(new_high.weight[old_size:], mean=0.0, std=max(std_high, 1e-5))
-
-        new_low = nn.Embedding(new_vocab_size, low_dim, padding_idx=pad)
-        new_low.weight.data[:old_size] = low.weight
-        if new_vocab_size > old_size:
-            nn.init.normal_(new_low.weight[old_size:], mean=0.0, std=max(std_low, 1e-5))
-
-        new_embed = LlamaLinearProjectionEmbedding(
-            high_dim_embed=new_high,
-            vocab_size=new_vocab_size,
-            embedding_low_dim=low_dim,
-            hidden_size=hidden_size,
-            padding_idx=pad,
-        )
-        new_embed.low_dim_embed = new_low
-        new_embed.linear = linear
-        return new_embed
-    raise TypeError(f"Unsupported embed_tokens type: {type(embed_module)}")
-
-
-def resize_lm_head(lm_head: nn.Linear, new_vocab_size: int, device, dtype) -> nn.Linear:
-    """Create new lm_head with same weights for [0, old_size), random for [old_size, new_size)."""
-    old_weight = lm_head.weight
-    old_size, hidden_size = old_weight.shape
-    std = old_weight.float().std().item()
-    new_weight = torch.empty(new_vocab_size, hidden_size, device=device, dtype=dtype)
-    new_weight[:old_size] = old_weight
-    if new_vocab_size > old_size:
-        nn.init.normal_(new_weight[old_size:], mean=0.0, std=max(std, 1e-5))
-    new_lm_head = nn.Linear(hidden_size, new_vocab_size, bias=False)
-    new_lm_head.weight.data = new_weight
-    return new_lm_head
+def init_new_token_embeddings(
+    model, new_token_ids: list[int], init_std: float = 0.02
+) -> None:
+    """Re-initialize embedding rows for new token IDs with normal(0, init_std)."""
+    if not new_token_ids:
+        return
+    ids_tensor = torch.tensor(new_token_ids, dtype=torch.long, device=model.device)
+    with torch.no_grad():
+        embed = model.get_input_embeddings()
+        embed.weight[ids_tensor] = torch.randn(
+            len(ids_tensor), embed.weight.shape[1],
+            device=embed.weight.device, dtype=embed.weight.dtype
+        ) * init_std
+        lm_head = model.get_output_embeddings()
+        if lm_head is not None:
+            lm_head.weight[ids_tensor] = torch.randn(
+                len(ids_tensor), lm_head.weight.shape[1],
+                device=lm_head.weight.device, dtype=lm_head.weight.dtype
+            ) * init_std
 
 
 def build_merged_tokenizer_json(
@@ -147,6 +107,10 @@ def build_merged_tokenizer_json(
     # Remove input token IDs that decode to Cyrillic (vocab keys may be mojibake)
     vocab = {t: i for t, i in vocab.items() if i not in input_cyrillic_ids}
 
+    # Fill holes: add placeholder entries for removed IDs so OrderedVocab has no holes (avoids save warning)
+    for tid in input_cyrillic_ids:
+        vocab[_placeholder_token_for_id(tid)] = tid
+
     # Assign new IDs to ru Cyrillic tokens
     merged_cyrillic_ids = []
     for token_str, _ in ru_cyrillic:
@@ -177,6 +141,12 @@ def main():
     parser.add_argument("--input_model", required=True, help="HuggingFace model path for the base model")
     parser.add_argument("--ru_vocab_model", required=True, help="HuggingFace model path for Russian vocabulary")
     parser.add_argument("--output_dir", required=True, help="Directory to save merged model and tokenizer")
+    parser.add_argument(
+        "--init_std",
+        type=float,
+        default=0.02,
+        help="Std for normal init of new Cyrillic token embeddings (default: 0.02)",
+    )
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir)
@@ -217,21 +187,12 @@ def main():
     if getattr(input_tokenizer, "pad_token", None) is not None:
         merged_tokenizer.pad_token = input_tokenizer.pad_token
 
-    # Resize embeddings and lm_head
-    device = next(model.parameters()).device
-    dtype = next(model.parameters()).dtype
-    config = model.config
-    padding_idx = getattr(config, "pad_token_id", None)
+    # Resize embeddings and lm_head via HF built-in, then explicitly init new token rows
+    model.resize_token_embeddings(new_vocab_size, mean_resizing=False)
+    init_new_token_embeddings(model, merged_cyrillic_ids, init_std=args.init_std)
 
-    embed_module = get_embed_module(model)
-    new_embed = resize_embedding(embed_module, new_vocab_size, padding_idx, device, dtype)
-    model.model.embed_tokens = new_embed
-
-    model.lm_head = resize_lm_head(model.lm_head, new_vocab_size, device, dtype)
-
-    config.vocab_size = new_vocab_size
-    config.merged_cyrillic_token_ids = merged_cyrillic_ids
-
+    model.config.vocab_size = new_vocab_size
+    model.config.merged_cyrillic_token_ids = merged_cyrillic_ids
     model.vocab_size = new_vocab_size
 
     print(f"Saving to {output_dir} (vocab_size={new_vocab_size}, {len(merged_cyrillic_ids)} new Cyrillic token IDs)")
