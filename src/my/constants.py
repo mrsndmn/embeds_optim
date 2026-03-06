@@ -9,6 +9,8 @@ BASELINE_MODELS = (
 PPL_BENCHMARKS = (
     'arc',
     'hellaswag',
+    'arc_ru',
+    'hellaswag_ru',
     # 'winogrande',
 )
 
@@ -34,7 +36,9 @@ BENCHMARK_GROUPS = MappingProxyType({
 
 BENCHMARK_TO_EVAL_BATCH_SIZE = MappingProxyType({
     "arc": 256,
+    "arc_ru": 256,
     "hellaswag": 512,
+    "hellaswag_ru": 512,
     "winogrande": 256,
     # Generative
     "piqa": 256,
