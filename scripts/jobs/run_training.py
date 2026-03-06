@@ -447,7 +447,8 @@ def ru_vocab_experiments() -> list[dict]:
     """Russian vocabulary adaptation: Llama 1B with extended Russian vocab, 4 GPU, 50k steps, seq_len=2048.
 
     Adapt pretrained English LLMs (Llama 3.2 1B) to Russian language by extending the tokenizer vocabulary
-    with Russian tokens and finetuning only the embedding layer (backbone frozen) on Russian text data.
+    with Russian tokens and finetuning both the embedding layer (embed_tokens) and output projection (lm_head)
+    while keeping the backbone frozen. This is necessary because both layers have new rows for the extended vocab.
 
     Test two Russian tokenizer variants (ru-giga and ru-tpro) extended with Russian vocabulary.
 
@@ -457,8 +458,8 @@ def ru_vocab_experiments() -> list[dict]:
     10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
 
     Jobs:
-      1: Llama-3.2-ru-giga-1B, embeddings only
-      2: Llama-3.2-ru-tpro-1B, embeddings only
+      1: Llama-3.2-ru-giga-1B, embeddings + lm_head
+      2: Llama-3.2-ru-tpro-1B, embeddings + lm_head
 
     Maps to Jobs 45-46 in experiment plan.
     """
@@ -474,7 +475,7 @@ def ru_vocab_experiments() -> list[dict]:
     save_steps = 5000                 # 10 checkpoints over 50k steps
     limit_dataset_items = 0           # no limit
     dataset = "fineweb_edu_translated_ru"
-    optimized_params = "embeddings"
+    optimized_params = "embeddings_lm_head"  # Train both embed_tokens and lm_head for extended vocab
     learning_rate = 5e-5
     weight_decay = 0.01
 

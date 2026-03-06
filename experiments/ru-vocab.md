@@ -28,7 +28,7 @@ Both start from pretrained Llama-3.2-1B checkpoints with extended vocabularies a
   - `save_steps`: 5 000 (10 checkpoints total)
   - `limit_dataset_items`: 0 (no limit, full dataset)
   - `dataset`: `fineweb_edu_translated_ru`
-  - `optimized_params`: `embeddings` (train only embeddings, freeze backbone)
+  - `optimized_params`: `embeddings_lm_head` (train embed_tokens + lm_head, freeze backbone)
   - `learning_rate`: 5e-5 (default)
   - `weight_decay`: 0.01 (default)
 - **Artifact paths:** `artifacts/experiments/ru-vocab/<model_name>/checkpoint-<step>/`
@@ -45,10 +45,12 @@ None. Use the existing extended-vocab checkpoints as-is:
 
 ### Trainer files to modify
 
-None. Use existing `optimized_params="embeddings"` mode which:
-1. Freezes all model parameters
+None. Use existing `optimized_params="embeddings_lm_head"` mode which:
+1. Freezes all model parameters (backbone)
 2. Unfreezes `model.model.embed_tokens` and `model.lm_head` for training
 3. Applies standard AdamW optimizer with default hyperparameters
+
+Note: We train BOTH embed_tokens (input embeddings) and lm_head (output projection) because the extended vocabulary adds new rows to both layers that need to be learned.
 
 ---
 
@@ -67,14 +69,14 @@ None. Use existing `optimized_params="embeddings"` mode which:
 - `save_steps`: 5 000 (10 checkpoints total)
 - `limit_dataset_items`: 0 (no limit)
 - `dataset`: `fineweb_edu_translated_ru`
-- `optimized_params`: `embeddings`
+- `optimized_params`: `embeddings_lm_head`
 - `learning_rate`: 5e-5
 - `weight_decay`: 0.01
 
 | # | Description | Base model | Tokenizer | Dataset | optimized_params | num_gpus | instance_type | total_batch_size (seqs) | token_batch_size | grad_accum | per_device_bs | max_sequence_length | max_steps | warmup_steps |
 |---|-------------|------------|-----------|---------|-----------------|----------|---------------|-------------------------|------------------|------------|---------------|---------------------|-----------|--------------|
-| 45 | Llama 1B ru-giga, embeddings only, 262k-tok | Llama-3.2-ru-giga-1B | ru-giga | fineweb_edu_translated_ru | embeddings | 4 | a100.4gpu | 128 | ~262 144 | 8 | 4 | 2048 | 50 000 | 1 000 |
-| 46 | Llama 1B ru-tpro, embeddings only, 262k-tok | Llama-3.2-ru-tpro-1B | ru-tpro | fineweb_edu_translated_ru | embeddings | 4 | a100.4gpu | 128 | ~262 144 | 8 | 4 | 2048 | 50 000 | 1 000 |
+| 45 | Llama 1B ru-giga, embeddings + lm_head, 262k-tok | Llama-3.2-ru-giga-1B | ru-giga | fineweb_edu_translated_ru | embeddings_lm_head | 4 | a100.4gpu | 128 | ~262 144 | 8 | 4 | 2048 | 50 000 | 1 000 |
+| 46 | Llama 1B ru-tpro, embeddings + lm_head, 262k-tok | Llama-3.2-ru-tpro-1B | ru-tpro | fineweb_edu_translated_ru | embeddings_lm_head | 4 | a100.4gpu | 128 | ~262 144 | 8 | 4 | 2048 | 50 000 | 1 000 |
 
 **To be implemented in `scripts/jobs/run_training.py`** as `ru_vocab_experiments()`; output dirs under `artifacts/experiments_in_progress/ru-vocab/<model_slug>_<description_short>_<cmd_hash>`.
 
@@ -101,8 +103,8 @@ None. Use existing `optimized_params="embeddings"` mode which:
 
 | experiment | model | tokenizer | dataset | optimized_params | num_gpus | arc | gsm8k | hellaswag | mmlu | mmlu_pro | openbookqa | arc_ru | hellaswag_ru |
 |------------|-------|-----------|---------|-----------------|----------|-----|-------|-----------|------|----------|------------|--------|--------------|
-| ru-vocab | Llama-3.2-ru-giga-1B | ru-giga | fineweb_edu_translated_ru | embeddings | 4 | — | — | — | — | — | — | — | — |
-| ru-vocab | Llama-3.2-ru-tpro-1B | ru-tpro | fineweb_edu_translated_ru | embeddings | 4 | — | — | — | — | — | — | — | — |
+| ru-vocab | Llama-3.2-ru-giga-1B | ru-giga | fineweb_edu_translated_ru | embeddings_lm_head | 4 | — | — | — | — | — | — | — | — |
+| ru-vocab | Llama-3.2-ru-tpro-1B | ru-tpro | fineweb_edu_translated_ru | embeddings_lm_head | 4 | — | — | — | — | — | — | — | — |
 
 **Baseline (for comparison):**
 | experiment | model | tokenizer | arc | gsm8k | hellaswag | mmlu | mmlu_pro | openbookqa |
@@ -127,4 +129,4 @@ None. Use existing `optimized_params="embeddings"` mode which:
 
 ## Changelog / notes
 
-- 2025-03-06 Plan created: Russian vocabulary adaptation experiment. Finetune Llama 1B with extended Russian vocab (ru-giga and ru-tpro tokenizers) on `fineweb_edu_translated_ru`, training only embeddings (backbone frozen). Two jobs: ru-giga (Job 45) and ru-tpro (Job 46). 4 GPUs, 50k steps, 2048 context, 128 seq batch (~262k tokens). Evaluate on both English benchmarks (measure forgetting) and Russian benchmarks (measure acquisition). Checkpoints already exist at `artifacts/experiments/original_models/Llama-3.2-ru-{giga,tpro}-1B`.
+- 2025-03-06 Plan created: Russian vocabulary adaptation experiment. Finetune Llama 1B with extended Russian vocab (ru-giga and ru-tpro tokenizers) on `fineweb_edu_translated_ru`, training embeddings (embed_tokens) + output projection (lm_head) while freezing backbone. Two jobs: ru-giga (Job 45) and ru-tpro (Job 46). 4 GPUs, 50k steps, 2048 context, 128 seq batch (~262k tokens). Evaluate on both English benchmarks (measure forgetting) and Russian benchmarks (measure acquisition). Checkpoints already exist at `artifacts/experiments/original_models/Llama-3.2-ru-{giga,tpro}-1B`. Changed optimized_params from "embeddings" to "embeddings_lm_head" to properly train both input embeddings and output projection for the extended vocabulary.

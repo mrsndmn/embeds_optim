@@ -236,8 +236,8 @@ class TestRuVocabExperimentsConfig:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
 
-    def test_ru_vocab_experiments_uses_embeddings_mode(self):
-        """Configs should use optimized_params=embeddings."""
+    def test_ru_vocab_experiments_uses_embeddings_lm_head_mode(self):
+        """Configs should use optimized_params=embeddings_lm_head (train both embed_tokens and lm_head)."""
         import sys
         scripts_path = os.path.join(os.getcwd(), "scripts", "jobs")
         if scripts_path not in sys.path:
@@ -250,8 +250,8 @@ class TestRuVocabExperimentsConfig:
 
             for config in configs:
                 args = config["args"]
-                assert "--optimized_params embeddings" in args, (
-                    f"Config should use optimized_params=embeddings: {args}"
+                assert "--optimized_params embeddings_lm_head" in args, (
+                    f"Config should use optimized_params=embeddings_lm_head: {args}"
                 )
         finally:
             if scripts_path in sys.path:
@@ -397,19 +397,19 @@ class TestFinewebEduTranslatedRuDataset:
 # Embeddings mode tests (already exists, but verify for ru-vocab)
 # ---------------------------------------------------------------------------
 
-class TestEmbeddingsModeForRuVocab:
-    """Verify that optimized_params='embeddings' works as expected for ru-vocab."""
+class TestEmbeddingsLmHeadModeForRuVocab:
+    """Verify that optimized_params='embeddings_lm_head' works as expected for ru-vocab."""
 
-    def test_embeddings_in_available_optimized_params(self):
-        """'embeddings' should be in AVAILABLE_OPTIMIZED_PARAMS."""
+    def test_embeddings_lm_head_in_available_optimized_params(self):
+        """'embeddings_lm_head' should be in AVAILABLE_OPTIMIZED_PARAMS."""
         from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS
 
-        assert "embeddings" in AVAILABLE_OPTIMIZED_PARAMS, (
-            "'embeddings' should be in AVAILABLE_OPTIMIZED_PARAMS"
+        assert "embeddings_lm_head" in AVAILABLE_OPTIMIZED_PARAMS, (
+            "'embeddings_lm_head' should be in AVAILABLE_OPTIMIZED_PARAMS"
         )
 
-    def test_embeddings_mode_freezes_backbone(self):
-        """In embeddings mode, only embed_tokens and lm_head should be trainable.
+    def test_embeddings_lm_head_mode_freezes_backbone(self):
+        """In embeddings_lm_head mode, only embed_tokens and lm_head should be trainable.
 
         This is a conceptual test - actual behavior is tested in integration tests.
         We just verify that the logic exists.
