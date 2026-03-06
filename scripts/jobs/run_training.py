@@ -443,6 +443,91 @@ def selective_embeddings_weight_decay_experiments() -> list[dict]:
     return configs
 
 
+def ru_vocab_experiments() -> list[dict]:
+    """Russian vocabulary adaptation: Llama 1B with extended Russian vocab, 4 GPU, 50k steps, seq_len=2048.
+
+    Adapt pretrained English LLMs (Llama 3.2 1B) to Russian language by extending the tokenizer vocabulary
+    with Russian tokens and finetuning only the embedding layer (backbone frozen) on Russian text data.
+
+    Test two Russian tokenizer variants (ru-giga and ru-tpro) extended with Russian vocabulary.
+
+    With num_gpus=4, per_device_train_batch_size=4:
+      gradient_accumulation_steps = 128 / (4 * 4) = 8 → total_batch_size = 4*4*8 = 128 sequences ≈ 262k tokens
+
+    10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
+
+    Jobs:
+      1: Llama-3.2-ru-giga-1B, embeddings only
+      2: Llama-3.2-ru-tpro-1B, embeddings only
+
+    Maps to Jobs 45-46 in experiment plan.
+    """
+    experiment_group = "ru-vocab"
+    experiment_slug = "ru_vocab"
+    num_gpus = 4
+    instance_type = "a100.4gpu"
+    per_device_train_batch_size = 4   # recommended for 1B
+    gradient_accumulation_steps = 8   # total_batch_size = 4*4*8 = 128 sequences × 2048 = ~262k tokens
+    max_sequence_length = 2048
+    max_steps = 50000
+    warmup_steps = 1000
+    save_steps = 5000                 # 10 checkpoints over 50k steps
+    limit_dataset_items = 0           # no limit
+    dataset = "fineweb_edu_translated_ru"
+    optimized_params = "embeddings"
+    learning_rate = 5e-5
+    weight_decay = 0.01
+
+    # Use the extended-vocab checkpoints in original_models
+    variants = [
+        (
+            "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B",
+            "Llama-3.2-ru-giga-1B",
+            "ft_ru_giga_emb",
+            "Llama 1B ru-giga, embeddings only, 262k-tok",
+        ),
+        (
+            "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B",
+            "Llama-3.2-ru-tpro-1B",
+            "ft_ru_tpro_emb",
+            "Llama 1B ru-tpro, embeddings only, 262k-tok",
+        ),
+    ]
+
+    configs = []
+    for model_checkpoint, model_slug, description_short, description in variants:
+        args_parts = [
+            f"--model_checkpoint {model_checkpoint}",
+            f"--dataset {dataset}",
+            f"--limit_dataset_items {limit_dataset_items}",
+            f"--gradient_accumulation_steps {gradient_accumulation_steps}",
+            f"--per_device_train_batch_size {per_device_train_batch_size}",
+            f"--max_sequence_length {max_sequence_length}",
+            f"--max_steps {max_steps}",
+            f"--warmup_steps {warmup_steps}",
+            f"--save_steps {save_steps}",
+            f"--optimized_params {optimized_params}",
+            f"--learning_rate {learning_rate}",
+            f"--weight_decay {weight_decay}",
+        ]
+        args_for_hash = " ".join(args_parts).strip()
+        cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]
+        output_dir = os.path.join(
+            f"artifacts/experiments_in_progress/{experiment_group}",
+            f"{model_slug}_{description_short}_{cmd_hash}",
+        )
+        configs.append({
+            "args": args_for_hash,
+            "output_dir": output_dir,
+            "description": f"{description} ({model_slug})",
+            "cmd_hash": cmd_hash,
+            "instance_type": instance_type,
+            "experiment_slug": experiment_slug,
+            "num_gpus": num_gpus,
+        })
+    return configs
+
+
 def build_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch training jobs over a configurable grid.")
 
@@ -547,6 +632,7 @@ if __name__ == "__main__":
         *random_reinit_embeddings_low_dim_ablation_128k_experiments_4gpu_muon(),
         *selective_embeddings_weight_decay_experiments(),
         *pretrained_init_embeddings_low_dim_projection_experiments(),
+        *ru_vocab_experiments(),
     ]
 
 
