@@ -1,4 +1,9 @@
 
+[tool.pytest.ini_options]
+markers = [
+    "manual: tests that load real data / run long; run with: pytest -m manual",
+]
+
 [tool.black]
 line-length = 128
 target-version = ['py38', 'py39', 'py310']
