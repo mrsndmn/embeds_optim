@@ -1181,19 +1181,21 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
         state_summary: str,
         new_changes: str,
         completed_stage_names: List[str],
-    ) -> Tuple[str, str]:
+    ) -> Tuple[str, str, List[str], str]:
         """Determine from which stage to restart and rewrite experiment description.
 
-        Given current pipeline state and user-requested changes, returns
-        (restart_from_stage_name, rewritten_experiment_changes).
+        Returns (restart_from, experiment_changes, pending_jobs, pending_jobs_stage).
+        pending_jobs_stage is "training" or "evaluation" (default "training") for
+        which stage the pending job IDs belong to.
         """
         stages_list = (
             "planning, coding, testing, review, training, evaluation, results, analysis"
         )
         prompt = f"""\
 The research pipeline is running. The user sent a new /experiment_changes request
-while the pipeline was in progress. We need to decide from which stage to restart
-and how to merge the new request with the current experiment description.
+while the pipeline was in progress. We need to decide from which stage to restart,
+how to merge the new request with the current experiment description, and whether
+the user specified any MLS job IDs to track (for training or evaluation stages).
 
 ## Pipeline stages (in order)
 
@@ -1230,21 +1232,26 @@ and how to merge the new request with the current experiment description.
    current context with the new user request. The result should be a single
    coherent description that incorporates both the existing state and the
    new changes.
+3. If the user mentioned specific MLS job IDs to track (e.g. "track jobs abc-123, def-456"
+   or "continue evaluation for jobs xyz"), include them in pending_jobs (array of
+   strings). Otherwise use an empty array [].
+4. Set pending_jobs_stage to "training" or "evaluation": which stage these jobs
+   belong to. Default is "training" unless the user clearly refers to evaluation
+   jobs (e.g. "evaluation jobs", "eval jobs", "track eval xyz").
 
 Respond with a single JSON object (no markdown, no code fence), exactly:
 
-{{"restart_from": "<stage_name>", "experiment_changes": "<merged description>"}}
+{{"restart_from": "<stage_name>", "experiment_changes": "<merged description>", "pending_jobs": ["job_id_1", "job_id_2"], "pending_jobs_stage": "training"}}
 
 Use one of the stage names: {stages_list}. The experiment_changes must be
-plain text, one or more sentences describing what to do.
+plain text. pending_jobs must be a JSON array of zero or more job ID strings.
+pending_jobs_stage must be either "training" or "evaluation".
 """
         response = await self.run_oneshot(
             prompt,
             langfuse_context={"operation": "determine_pipeline_restart"},
         )
-        # Parse JSON from response (may be wrapped in text)
         response = response.strip()
-        # Try to find JSON object
         start = response.find("{")
         end = response.rfind("}") + 1
         if start >= 0 and end > start:
@@ -1252,9 +1259,23 @@ plain text, one or more sentences describing what to do.
                 data = json.loads(response[start:end])
                 restart_from = data.get("restart_from", "planning")
                 experiment_changes = data.get("experiment_changes", new_changes)
+                raw_jobs = data.get("pending_jobs", [])
+                pending_jobs = (
+                    [str(j).strip() for j in raw_jobs if j]
+                    if isinstance(raw_jobs, list)
+                    else []
+                )
+                pending_jobs_stage = (data.get("pending_jobs_stage") or "training").strip().lower()
+                if pending_jobs_stage not in ("training", "evaluation"):
+                    pending_jobs_stage = "training"
                 if restart_from not in [s.strip() for s in stages_list.split(",")]:
                     restart_from = "planning"
-                return (restart_from.strip(), experiment_changes.strip())
+                return (
+                    restart_from.strip(),
+                    experiment_changes.strip(),
+                    pending_jobs,
+                    pending_jobs_stage,
+                )
             except json.JSONDecodeError as e:
                 self._log.warning("Failed to parse determine_pipeline_restart JSON: %s", e)
-        return ("planning", new_changes)
+        return ("planning", new_changes, [], "training")

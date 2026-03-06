@@ -14,83 +14,84 @@ class EvaluationStage(PipelineStage):
     async def execute(self, ctx: PipelineContext) -> StageResult:
         ctx.log_action("Starting evaluation stage")
 
-        job_names: List[str] = []
-        full_output = ""
+        # Existing pending jobs when resuming this stage
+        existing = (
+            list(ctx.state.pending_jobs)
+            if (
+                ctx.state
+                and ctx.state.pending_jobs
+                and ctx.state.current_stage == "evaluation"
+            )
+            else []
+        )
+
+        # 1. Always run evaluation script (idempotent: may skip already-run jobs)
+        proc = self._run_subprocess(
+            [ctx.python_executable, "scripts/jobs/run_evaluation.py",
+             "--output", "json"],
+            ctx,
+        )
+        full_output = proc.stderr + proc.stdout
         launched_jobs: List[Dict[str, Any]] = []
 
-        # Resume: use saved pending_jobs and skip launch
-        if ctx.state and ctx.state.pending_jobs and ctx.state.current_stage == "evaluation":
-            job_names = list(ctx.state.pending_jobs)
-            full_output = "(resumed from previous run; polling saved job list)"
+        if proc.returncode != 0:
             ctx.log_action(
-                f"Resuming: tracking {len(job_names)} evaluation job(s): {job_names}",
+                f"run_evaluation.py exited with code {proc.returncode}",
             )
-        else:
-            # 1. Launch evaluation jobs (--output json for machine-readable output)
-            proc = self._run_subprocess(
-                [ctx.python_executable, "scripts/jobs/run_evaluation.py",
-                 "--output", "json"],
-                ctx,
+            return StageResult(
+                status=StageStatus.FAILED,
+                message=f"run_evaluation.py failed (rc={proc.returncode})",
+                output=full_output,
             )
-            # In json mode stdout is the JSON, stderr has human messages
-            full_output = proc.stderr + proc.stdout
 
-            if proc.returncode != 0:
-                ctx.log_action(
-                    f"run_evaluation.py exited with code {proc.returncode}",
-                )
-                return StageResult(
-                    status=StageStatus.FAILED,
-                    message=f"run_evaluation.py failed (rc={proc.returncode})",
-                    output=full_output,
-                )
-
-            # 2. Parse launched jobs from JSON stdout (machine-readable: jobs[] with job_name)
-            try:
-                data = json.loads(proc.stdout.strip())
-                # Prefer "jobs" (same shape as run_training), fallback to "launched_jobs"
-                raw_jobs = data.get("jobs", data.get("launched_jobs", []))
-                for entry in raw_jobs if isinstance(raw_jobs, list) else []:
-                    if not isinstance(entry, dict):
-                        continue
-                    name = entry.get("job_name") or (entry.get("result") or {}).get("job_name")
-                    if name:
-                        job_names.append(name)
-                    launched_jobs.append(entry)
-            except (json.JSONDecodeError, ValueError) as exc:
-                ctx.log_action(
-                    f"Could not parse evaluation script JSON output: {exc}",
-                )
-
-            if not job_names:
-                # Maybe jobs were already in queue — check in-progress
-                in_progress = ctx.job_tracker.get_in_progress(
-                    desc_pattern="*Eval*<PROJECT_SLUG>*",
-                )
-                if in_progress:
-                    job_names = [j["job_name"] for j in in_progress]
-                    ctx.log_action(
-                        f"No new eval jobs launched, but found "
-                        f"{len(job_names)} in-progress eval job(s)",
-                    )
-                else:
-                    ctx.log_action("No evaluation jobs to track")
-                    return StageResult(
-                        status=StageStatus.SUCCESS,
-                        message=(
-                            "No evaluation jobs were launched "
-                            "(all benchmarks already evaluated?)."
-                        ),
-                        output=full_output,
-                        launched_jobs=launched_jobs,
-                    )
-
+        # 2. Parse launched jobs from this run, then merge with existing
+        new_from_script: List[str] = []
+        try:
+            data = json.loads(proc.stdout.strip())
+            raw_jobs = data.get("jobs", data.get("launched_jobs", []))
+            for entry in raw_jobs if isinstance(raw_jobs, list) else []:
+                if not isinstance(entry, dict):
+                    continue
+                name = entry.get("job_name") or (entry.get("result") or {}).get("job_name")
+                if name:
+                    new_from_script.append(name)
+                launched_jobs.append(entry)
+        except (json.JSONDecodeError, ValueError) as exc:
             ctx.log_action(
-                f"Tracking {len(job_names)} evaluation job(s): {job_names}",
+                f"Could not parse evaluation script JSON output: {exc}",
             )
-            if ctx.state is not None:
-                ctx.state.pending_jobs = list(job_names)
-                ctx.state.save(ctx.workdir)
+
+        if not new_from_script:
+            in_progress = ctx.job_tracker.get_in_progress(
+                desc_pattern="*Eval*<PROJECT_SLUG>*",
+            )
+            if in_progress:
+                new_from_script = [j["job_name"] for j in in_progress]
+                ctx.log_action(
+                    f"No new eval jobs launched, but found "
+                    f"{len(new_from_script)} in-progress eval job(s)",
+                )
+
+        job_names = existing + [j for j in new_from_script if j not in existing]
+
+        if not job_names:
+            ctx.log_action("No evaluation jobs to track")
+            return StageResult(
+                status=StageStatus.SUCCESS,
+                message=(
+                    "No evaluation jobs were launched "
+                    "(all benchmarks already evaluated?)."
+                ),
+                output=full_output,
+                launched_jobs=launched_jobs,
+            )
+
+        ctx.log_action(
+            f"Tracking {len(job_names)} evaluation job(s): {job_names}",
+        )
+        if ctx.state is not None:
+            ctx.state.pending_jobs = list(job_names)
+            ctx.state.save(ctx.workdir)
 
         # 3. Poll until completion (check_interrupt allows mid-pipeline /experiment_changes)
         check_interrupt = getattr(ctx, "check_for_update_or_raise", None)

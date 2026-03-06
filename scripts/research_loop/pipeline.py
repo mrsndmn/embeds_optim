@@ -33,8 +33,8 @@ class ResearchPipeline:
         update: Dict[str, Any],
         all_results: Dict[str, StageResult],
         last_completed_stage: Optional[str],
-    ) -> Tuple[str, str]:
-        """Process a mid-pipeline update: call agent to get restart stage and new description."""
+    ) -> Tuple[str, str, List[str], str]:
+        """Process a mid-pipeline update: call agent to get restart stage, description, pending jobs and their stage."""
         new_changes = (update.get("desc") or "").strip() or ctx.experiment_changes
         completed_names = list(ctx.state.completed_stages.keys()) if ctx.state else []
         state_summary_parts = [
@@ -45,8 +45,10 @@ class ResearchPipeline:
             state_summary_parts.append(f"Last completed stage: {last_completed_stage}")
         if ctx.state and ctx.state.current_stage:
             state_summary_parts.append(f"Current stage (in progress): {ctx.state.current_stage}")
+        if ctx.state and ctx.state.pending_jobs:
+            state_summary_parts.append(f"Pending jobs: {', '.join(ctx.state.pending_jobs)}")
         state_summary = "\n".join(state_summary_parts)
-        restart_from, new_desc = await ctx.agent.determine_pipeline_restart(
+        restart_from, new_desc, pending_jobs, pending_jobs_stage = await ctx.agent.determine_pipeline_restart(
             state_summary, new_changes, completed_names,
         )
         if ctx.telegram_token and ctx.telegram_chat_id:
@@ -55,8 +57,10 @@ class ResearchPipeline:
                 f"Restart from stage: {restart_from}\n"
                 f"Experiment changes: {new_desc or '—'}"
             )
+            if pending_jobs:
+                msg += f"\nPending jobs ({pending_jobs_stage}): {', '.join(pending_jobs)}"
             send_telegram_reply(ctx.telegram_token, ctx.telegram_chat_id, msg)
-        return (restart_from, new_desc)
+        return (restart_from, new_desc, pending_jobs, pending_jobs_stage)
 
     async def run(self, ctx: PipelineContext) -> Dict[str, StageResult]:
         all_results: Dict[str, StageResult] = {}
@@ -91,10 +95,10 @@ class ResearchPipeline:
                                 update = ctx.update_queue.get_nowait()
                             except queue.Empty:
                                 break
-                        restart_from, new_desc = await self._handle_mid_pipeline_update(
+                        restart_from, new_desc, pending_jobs, pending_jobs_stage = await self._handle_mid_pipeline_update(
                             ctx, update, all_results, stage.name,
                         )
-                        self._apply_restart(ctx, restart_from, new_desc)
+                        self._apply_restart(ctx, restart_from, new_desc, pending_jobs, pending_jobs_stage)
                         idx = next(
                             (i for i, s in enumerate(self.stages) if s.name == restart_from),
                             -1,
@@ -128,10 +132,10 @@ class ResearchPipeline:
                         update = ctx.update_queue.get_nowait()
                     except queue.Empty:
                         break
-                restart_from, new_desc = await self._handle_mid_pipeline_update(
+                restart_from, new_desc, pending_jobs, pending_jobs_stage = await self._handle_mid_pipeline_update(
                     ctx, update, all_results, None,
                 )
-                self._apply_restart(ctx, restart_from, new_desc)
+                self._apply_restart(ctx, restart_from, new_desc, pending_jobs, pending_jobs_stage)
                 new_stages = self.stages
                 idx = next(
                     (i for i, s in enumerate(self.stages) if s.name == restart_from),
@@ -174,10 +178,10 @@ class ResearchPipeline:
                             update = ctx.update_queue.get_nowait()
                         except queue.Empty:
                             break
-                    restart_from, new_desc = await self._handle_mid_pipeline_update(
+                    restart_from, new_desc, pending_jobs, pending_jobs_stage = await self._handle_mid_pipeline_update(
                         ctx, update, all_results, stage.name,
                     )
-                    self._apply_restart(ctx, restart_from, new_desc)
+                    self._apply_restart(ctx, restart_from, new_desc, pending_jobs, pending_jobs_stage)
                     idx = next(
                         (i for i, s in enumerate(self.stages) if s.name == restart_from),
                         -1,
@@ -200,10 +204,10 @@ class ResearchPipeline:
                         update = ctx.update_queue.get_nowait()
                     except queue.Empty:
                         break
-                restart_from, new_desc = await self._handle_mid_pipeline_update(
+                restart_from, new_desc, pending_jobs, pending_jobs_stage = await self._handle_mid_pipeline_update(
                     ctx, update, all_results, stage.name,
                 )
-                self._apply_restart(ctx, restart_from, new_desc)
+                self._apply_restart(ctx, restart_from, new_desc, pending_jobs, pending_jobs_stage)
                 idx = next(
                     (i for i, s in enumerate(self.stages) if s.name == restart_from),
                     -1,
@@ -228,6 +232,8 @@ class ResearchPipeline:
         ctx: PipelineContext,
         restart_from: str,
         new_desc: str,
+        pending_jobs: Optional[List[str]] = None,
+        pending_jobs_stage: str = "training",
     ) -> None:
         """Update context and state for restart from given stage."""
         ctx.experiment_changes = new_desc
@@ -246,10 +252,14 @@ class ResearchPipeline:
                 state.completed_stages.pop(name, None)
             state.current_stage = None
             state.pending_jobs = []
+            if pending_jobs and pending_jobs_stage in ("training", "evaluation"):
+                state.pending_jobs = list(pending_jobs)
+                state.current_stage = pending_jobs_stage
             state.save(ctx.workdir)
         logger.info(
-            "Mid-pipeline update: restart from %s with new description (len=%d)",
+            "Mid-pipeline update: restart from %s with new description (len=%d)%s",
             restart_from, len(new_desc),
+            f", pending_jobs={len(pending_jobs or [])} job(s) ({pending_jobs_stage})" if pending_jobs else "",
         )
 
     # ------------------------------------------------------------------

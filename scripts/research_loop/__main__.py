@@ -120,8 +120,9 @@ def _run_experiment_worker_async(
     """Async entry point for the experiment worker (run inside new process).
 
     If resume_from_state is True, or if state file exists and experiment_slug
-    matches, load state and continue from where it left off. Otherwise start
-    fresh (clear and create new state).
+    matches, load state and continue. Otherwise start fresh.
+    Always runs determine_pipeline_restart to decide start stage and
+    optional pending_jobs (returned by the agent from free-form text).
     """
     setup_logging(verbose=True)
     state = PipelineState.load(workdir)
@@ -158,6 +159,7 @@ def _run_experiment_worker_async(
             stages=[s.name for s in stages_resolved],
         )
         state.save(workdir)
+
     ctx = PipelineContext(
         workdir=workdir,
         python_executable=python_executable,
@@ -179,10 +181,62 @@ def _run_experiment_worker_async(
     ctx.update_queue = update_queue
     ctx.telegram_token = telegram_token
     ctx.telegram_chat_id = telegram_chat_id
-    stages = [STAGE_MAP[n]() for n in state.stages]
-    pipeline = ResearchPipeline(stages=stages)
+
+    async def _run_with_restart() -> None:
+        # Apply determine_pipeline_restart for all experiment changes
+        state_summary_parts = [
+            f"Current experiment_changes: {state.experiment_changes!r}",
+            f"Completed stages: {', '.join(state.completed_stages)}",
+        ]
+        if state.current_stage:
+            state_summary_parts.append(f"Current stage: {state.current_stage}")
+        if state.pending_jobs:
+            state_summary_parts.append(f"Pending jobs: {', '.join(state.pending_jobs)}")
+        state_summary = "\n".join(state_summary_parts)
+        restart_from, new_desc, pending_jobs, pending_jobs_stage = await ctx.agent.determine_pipeline_restart(
+            state_summary,
+            state.experiment_changes or "",
+            list(state.completed_stages.keys()),
+        )
+        if telegram_token and telegram_chat_id:
+            msg = (
+                f"Pipeline restart (startup)\n"
+                f"Restart from stage: {restart_from}\n"
+                f"Experiment changes: {new_desc or '—'}"
+            )
+            if pending_jobs:
+                msg += f"\nPending jobs ({pending_jobs_stage}): {', '.join(pending_jobs)}"
+            send_telegram_reply(telegram_token, telegram_chat_id, msg)
+        # Apply restart: update description and clear completed stages from restart_from
+        state.experiment_changes = new_desc or state.experiment_changes
+        ctx.experiment_changes = state.experiment_changes
+        ctx.agent.experiment_changes = state.experiment_changes
+        try:
+            idx = DEFAULT_STAGES.index(restart_from)
+        except ValueError:
+            idx = 0
+        for name in DEFAULT_STAGES[idx:]:
+            state.completed_stages.pop(name, None)
+        if pending_jobs and pending_jobs_stage in ("training", "evaluation"):
+            state.current_stage = pending_jobs_stage
+            state.pending_jobs = list(pending_jobs)
+        elif state.pending_jobs and restart_from in ("training", "evaluation"):
+            state.current_stage = restart_from
+        else:
+            state.current_stage = None
+            state.pending_jobs = []
+        state.save(workdir)
+        logger.info(
+            "Startup restart: from %s, description (len=%d)",
+            restart_from, len(state.experiment_changes),
+        )
+        stages_to_run = DEFAULT_STAGES[idx:]
+        stages = [STAGE_MAP[n]() for n in stages_to_run]
+        pipeline = ResearchPipeline(stages=stages)
+        await pipeline.run(ctx)
+
     try:
-        asyncio.run(pipeline.run(ctx))
+        asyncio.run(_run_with_restart())
     finally:
         if ctx.agent is not None:
             asyncio.run(ctx.agent.close_session())
