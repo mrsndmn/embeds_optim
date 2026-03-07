@@ -10,6 +10,16 @@ from typing import Iterable
 
 PREFERRED_METRIC_KEYS = ("acc_norm", "acc", "ppl", "overall_ppl", "qem")
 
+# Plot style (paper-like: pca_vs_sequence_length.py)
+FONT_SIZE_TITLE = 16
+FONT_SIZE_LABEL = 14
+FONT_SIZE_LEGEND = 11
+FONT_SIZE_TICK = 12
+PLOT_LINEWIDTH = 2.5
+PLOT_MARKERSIZE = 6
+PLOT_DPI = 150
+PLOT_GRID_ALPHA = 0.3
+
 
 @dataclass(frozen=True)
 class Series:
@@ -43,6 +53,9 @@ def parse_label_map(label_map_str: str | None) -> dict[str, str] | None:
 def get_series_label(series: Series, label_map: dict[str, str] | None) -> str:
     """Get display label for a series with optional remapping."""
     if label_map is None:
+        print("series.label", series.label, len(series.label))
+        if len(series.label) > 30:
+            return series.label[:10] + "..." + series.label[-10:]
         return series.label
 
     full = series.label
@@ -182,10 +195,11 @@ def plot_benchmark(
     label_map: dict[str, str] | None,
 ) -> bool:
     plt = _require_matplotlib()
-    plt.figure(figsize=(10, 5))
+    color_cycle = plt.rcParams["axes.prop_cycle"].by_key().get("color", ["#1f77b4"])
+    plt.figure(figsize=(10, 6))
     has_data = False
 
-    for series in series_list:
+    for idx, series in enumerate(series_list):
         steps: list[int] = []
         values: list[float] = []
         for step, cp_path in series.checkpoints:
@@ -199,19 +213,32 @@ def plot_benchmark(
             continue
 
         has_data = True
-        plt.plot(steps, values, marker="o", linewidth=1.6, label=get_series_label(series, label_map))
+        color = color_cycle[idx % len(color_cycle)]
+        plt.plot(
+            steps,
+            values,
+            marker="o",
+            linewidth=PLOT_LINEWIDTH,
+            markersize=PLOT_MARKERSIZE,
+            color=color,
+            label=get_series_label(series, label_map),
+        )
 
     if not has_data:
         plt.close()
         return False
 
-    plt.title(benchmark)
-    plt.xlabel("Checkpoint step")
-    plt.ylabel("Metric value")
-    plt.legend(loc="best")
+    plt.title(benchmark, fontsize=FONT_SIZE_TITLE)
+    plt.xlabel("Checkpoint step", fontsize=FONT_SIZE_LABEL)
+    plt.ylabel("Metric value", fontsize=FONT_SIZE_LABEL)
+    plt.legend(loc="best", fontsize=FONT_SIZE_LEGEND)
+    plt.tick_params(axis="both", labelsize=FONT_SIZE_TICK)
+    plt.grid(True, alpha=PLOT_GRID_ALPHA)
+    plt.xlim(left=0)
+    plt.ylim(bottom=0)
     plt.tight_layout()
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    plt.savefig(out_file)
+    plt.savefig(out_file, dpi=PLOT_DPI)
     plt.close()
     return True
 
@@ -224,6 +251,7 @@ def plot_benchmarks_single_figure(
     label_map: dict[str, str] | None,
 ) -> list[str]:
     plt = _require_matplotlib()
+    color_cycle = plt.rcParams["axes.prop_cycle"].by_key().get("color", ["#1f77b4"])
     n = len(benchmarks)
     ncols = min(3, max(1, n))
     nrows = math.ceil(n / ncols)
@@ -234,7 +262,7 @@ def plot_benchmarks_single_figure(
     for idx, benchmark in enumerate(benchmarks):
         ax = axes_flat[idx]
         has_data = False
-        for series in series_list:
+        for s_idx, series in enumerate(series_list):
             steps: list[int] = []
             values: list[float] = []
             for step, cp_path in series.checkpoints:
@@ -248,16 +276,29 @@ def plot_benchmarks_single_figure(
                 continue
 
             has_data = True
-            ax.plot(steps, values, marker="o", linewidth=1.6, label=get_series_label(series, label_map))
+            color = color_cycle[s_idx % len(color_cycle)]
+            ax.plot(
+                steps,
+                values,
+                marker="o",
+                linewidth=PLOT_LINEWIDTH,
+                markersize=PLOT_MARKERSIZE,
+                color=color,
+                label=get_series_label(series, label_map),
+            )
 
         if has_data:
             plotted.append(benchmark)
-            ax.set_title(benchmark)
-            ax.set_xlabel("Checkpoint step")
-            ax.set_ylabel("Metric value")
-            ax.legend(loc="best", fontsize=8)
+            ax.set_title(benchmark, fontsize=FONT_SIZE_TITLE)
+            ax.set_xlabel("Checkpoint step", fontsize=FONT_SIZE_LABEL)
+            ax.set_ylabel("Metric value", fontsize=FONT_SIZE_LABEL)
+            ax.legend(loc="best", fontsize=FONT_SIZE_LEGEND)
+            ax.tick_params(axis="both", labelsize=FONT_SIZE_TICK)
+            ax.grid(True, alpha=PLOT_GRID_ALPHA)
+            ax.set_xlim(left=0)
+            ax.set_ylim(bottom=0)
         else:
-            ax.set_title(f"{benchmark} (no data)")
+            ax.set_title(f"{benchmark} (no data)", fontsize=FONT_SIZE_TITLE)
             ax.axis("off")
 
     for idx in range(n, len(axes_flat)):
@@ -265,7 +306,7 @@ def plot_benchmarks_single_figure(
 
     fig.tight_layout()
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_file)
+    fig.savefig(out_file, dpi=PLOT_DPI)
     plt.close(fig)
     return plotted
 
@@ -314,9 +355,9 @@ def parse_args() -> argparse.Namespace:
         help="Output directory for plots. Default: artifacts/plots/benchmarks_progress",
     )
     parser.add_argument(
-        "--single-figure",
+        "--separate-figures",
         action="store_true",
-        help="Save all selected benchmarks in one figure with subplots.",
+        help="Save each benchmark in its own figure file (default: one figure with subplots).",
     )
     parser.add_argument(
         "--label-map",
@@ -364,7 +405,7 @@ def main() -> None:
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    if args.single_figure:
+    if not args.separate_figures:
         out_file = output_dir / "all_benchmarks_over_checkpoints.png"
         plotted = plot_benchmarks_single_figure(
             benchmarks=benchmarks,

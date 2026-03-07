@@ -150,6 +150,7 @@ experiment reports (in experiments/*.md), evaluation results, code in src/my/ an
 - **Experiment plans**: `experiments/<slug>.md` — hypothesis, setup, results, conclusions
 - **Training / evaluation**: `scripts/jobs/run_training.py`, `scripts/jobs/run_evaluation.py`
 - **Results aggregation**: `scripts/results.py`
+- **Benchmark / training progress plots**: For questions about benchmark metrics over checkpoints or TensorBoard training curves, run `scripts/benchmarks_progress.py` (evaluation JSONs) or `scripts/tensorboard_progress.py` (TensorBoard logs) to generate plots under `artifacts/plots/`; then reference the generated image paths in your answer.
 - **Artifacts**: `artifacts/experiments/<experiment_name>/<model>/checkpoint-<step>/evaluation/*.json`
 
 ## Your task
