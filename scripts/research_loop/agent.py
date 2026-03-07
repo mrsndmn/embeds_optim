@@ -129,6 +129,11 @@ artifacts/experiments/<experiment_name>/<model_name>/checkpoint-<step>/
 - After code changes, always commit with a descriptive message.
 - Never run `find /` or `find / ..` from root in bash; run find in the current working directory (e.g. `find .`) instead.
 - For table output prefer benchmarks values to be in columns, experiments names to be in rows.
+- If you generate plot/image artifacts and want them sent to Telegram, include each local image as a standalone line in one of these formats:
+  - `![caption](relative/path/to/image.png)`
+  - `[caption](relative/path/to/image.png)`
+  - `relative/path/to/image.png`
+  Keep image references outside code fences/tables so notifier can parse and upload them.
 
 {extra_context}
 """
@@ -153,6 +158,8 @@ Answer the user's question concisely using the project files and experiment plan
 You may read files (Read, Grep, Glob) to gather information. Prefer short, direct answers; \
 if the user asks for detail, provide it. Do not run destructive or broad bash commands (e.g. no `find /`). \
 For table output prefer benchmarks values to be in columns, experiments names to be in rows.
+If your answer references generated local images to upload to Telegram, put each image reference on its own line using:
+`![caption](relative/path/to/image.png)` or `relative/path/to/image.png` (outside code fences/tables).
 
 {extra_context}
 """

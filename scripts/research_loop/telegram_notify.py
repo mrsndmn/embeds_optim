@@ -6,10 +6,12 @@ in the configured chat.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
 import re
+from contextlib import suppress
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -45,6 +47,28 @@ _MARKDOWNV2_ESCAPE_CHARS = set("_*[]()~`>#+-=|{}.!")
 
 # Unicode private-use characters (U+E000–E0FF) for placeholders; not escaped by MarkdownV2
 _PLACEHOLDER_BASE = 0xE000
+
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+_HTTP_PREFIXES = ("http://", "https://")
+_MD_IMAGE_RE = re.compile(r"^\s*(?:[-*]\s+)?!\[(?P<caption>[^\]]*)\]\((?P<path>[^)]+)\)\s*$")
+_MD_LINK_RE = re.compile(r"^\s*(?:[-*]\s+)?\[(?P<caption>[^\]]+)\]\((?P<path>[^)]+)\)\s*$")
+_BARE_IMAGE_RE = re.compile(
+    r"^\s*(?:[-*]\s+)?`?(?P<path>(?:/|\.{1,2}/)?[^\s`]+?\.(?:png|jpg|jpeg|webp))`?\s*$",
+    re.IGNORECASE,
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class ImageReference:
+    path: Path
+    caption: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class BodySegment:
+    kind: str  # text | table | image
+    content: str = ""
+    image: ImageReference | None = None
 
 
 def _escape_markdownv2_safe(text: str) -> str:
@@ -203,28 +227,78 @@ def _split_text_for_telegram(text: str, limit: int = TELEGRAM_TEXT_LIMIT) -> Lis
     return chunks
 
 
-def _split_body_into_segments(body: str) -> List[Tuple[str, str]]:
+def _to_local_image_reference(raw_path: str, caption: str = "") -> ImageReference | None:
+    candidate = raw_path.strip().strip('"').strip("'")
+    if not candidate:
+        return None
+    if candidate.startswith(_HTTP_PREFIXES):
+        return None
+    path = Path(candidate)
+    if not path.is_absolute():
+        path = (Path.cwd() / path).resolve()
+    else:
+        path = path.resolve()
+    if path.suffix.lower() not in _IMAGE_EXTENSIONS:
+        return None
+    if not path.is_file():
+        return None
+    return ImageReference(path=path, caption=caption.strip())
+
+
+def _parse_image_reference_line(line: str) -> ImageReference | None:
+    md_image = _MD_IMAGE_RE.match(line)
+    if md_image:
+        return _to_local_image_reference(md_image.group("path"), md_image.group("caption"))
+
+    md_link = _MD_LINK_RE.match(line)
+    if md_link:
+        return _to_local_image_reference(md_link.group("path"), md_link.group("caption"))
+
+    bare = _BARE_IMAGE_RE.match(line)
+    if bare:
+        return _to_local_image_reference(bare.group("path"))
+
+    return None
+
+
+def _split_body_into_segments(body: str) -> List[BodySegment]:
     """Split body into alternating text and table segments.
 
-    Returns list of (segment_type, content) where segment_type is "text" or "table".
-    Tables are consecutive lines that start with |.
+    Returns list of segments where kind is "text", "table", or "image".
+    - Tables are consecutive lines that start with '|'
+    - Image references are lines like:
+      - ![caption](path/to/image.png)
+      - [caption](path/to/image.png)
+      - path/to/image.png (optionally bullet-prefixed / backticked)
     """
     lines = body.split("\n")
-    segments: List[Tuple[str, str]] = []
+    segments: List[BodySegment] = []
+    text_lines: List[str] = []
+
+    def flush_text() -> None:
+        if text_lines:
+            segments.append(BodySegment(kind="text", content="\n".join(text_lines)))
+            text_lines.clear()
+
     i = 0
     while i < len(lines):
         if lines[i].strip().startswith("|"):
+            flush_text()
             table_lines: List[str] = []
             while i < len(lines) and lines[i].strip().startswith("|"):
                 table_lines.append(lines[i])
                 i += 1
-            segments.append(("table", "\n".join(table_lines)))
+            segments.append(BodySegment(kind="table", content="\n".join(table_lines)))
         else:
-            text_lines: List[str] = []
-            while i < len(lines) and not lines[i].strip().startswith("|"):
-                text_lines.append(lines[i])
+            image_ref = _parse_image_reference_line(lines[i])
+            if image_ref is not None:
+                flush_text()
+                segments.append(BodySegment(kind="image", image=image_ref))
                 i += 1
-            segments.append(("text", "\n".join(text_lines)))
+                continue
+            text_lines.append(lines[i])
+            i += 1
+    flush_text()
     return segments
 
 
@@ -232,11 +306,15 @@ def _send_telegram_photo(
     token: str,
     chat_id: str,
     png_path: Path,
-    reply_to_message_id: Optional[int] = None,
-) -> Optional[requests.Response]:
-    """Send a PNG file as a photo to the chat. Returns response or None on failure."""
+    caption: str | None = None,
+    delete_after_send: bool = True,
+    reply_to_message_id: int | None = None,
+) -> requests.Response | None:
+    """Send an image file as a photo to the chat. Returns response or None on failure."""
     url = f"https://api.telegram.org/bot{token}/sendPhoto"
     data: Dict[str, object] = {"chat_id": chat_id}
+    if caption:
+        data["caption"] = caption[:1024]
     if reply_to_message_id is not None:
         data["reply_to_message_id"] = reply_to_message_id
     try:
@@ -258,11 +336,9 @@ def _send_telegram_photo(
         logger.warning("Failed to send Telegram photo: %s", exc)
         return None
     finally:
-        if png_path.exists():
-            try:
+        if delete_after_send and png_path.exists():
+            with suppress(OSError):
                 png_path.unlink()
-            except OSError:
-                pass
 
 
 def send_stage_notification(
@@ -298,8 +374,9 @@ def send_stage_notification(
     max_prefix_len = 12
     first_message = True
 
-    for seg_type, content in segments:
-        if seg_type == "text":
+    for segment in segments:
+        if segment.kind == "text":
+            content = segment.content
             if not content.strip():
                 continue
             formatted = _format_markdown_for_telegram(content)
@@ -312,7 +389,8 @@ def send_stage_notification(
             all_responses.extend(
                 _send_telegram_text_parts(token, chat_id, parts, add_part_prefix=len(parts) > 1)
             )
-        else:
+        elif segment.kind == "table":
+            content = segment.content
             # table
             try:
                 png_path = md_table_to_png(content, output_path=None)
@@ -331,6 +409,21 @@ def send_stage_notification(
                 all_responses.extend(
                     _send_telegram_text_parts(token, chat_id, parts, add_part_prefix=len(parts) > 1)
                 )
+        elif segment.kind == "image":
+            if segment.image is None:
+                continue
+            image_ref = segment.image
+            caption = image_ref.caption or image_ref.path.name
+            photo_resp = _send_telegram_photo(
+                token=token,
+                chat_id=chat_id,
+                png_path=image_ref.path,
+                caption=caption,
+                delete_after_send=False,
+            )
+            if photo_resp is not None:
+                all_responses.append(photo_resp)
+            first_message = False
 
     if first_message:
         # body had only tables (or empty text segments); send header anyway
@@ -430,8 +523,9 @@ def send_telegram_reply_markdown(
     max_prefix_len = 12
     first_message = True
 
-    for seg_type, content in segments:
-        if seg_type == "text":
+    for segment in segments:
+        if segment.kind == "text":
+            content = segment.content
             if not content.strip():
                 continue
             formatted = _format_markdown_for_telegram(content)
@@ -445,7 +539,8 @@ def send_telegram_reply_markdown(
                 )
             )
             first_message = False
-        else:
+        elif segment.kind == "table":
+            content = segment.content
             try:
                 png_path = md_table_to_png(content, output_path=None)
                 photo_resp = _send_telegram_photo(
@@ -468,6 +563,22 @@ def send_telegram_reply_markdown(
                     )
                 )
                 first_message = False
+        elif segment.kind == "image":
+            if segment.image is None:
+                continue
+            image_ref = segment.image
+            caption = image_ref.caption or image_ref.path.name
+            photo_resp = _send_telegram_photo(
+                token=token,
+                chat_id=chat_id,
+                png_path=image_ref.path,
+                caption=caption,
+                delete_after_send=False,
+                reply_to_message_id=reply_to_message_id if first_message else None,
+            )
+            if photo_resp is not None:
+                all_responses.append(photo_resp)
+            first_message = False
 
     if first_message:
         all_responses.extend(
