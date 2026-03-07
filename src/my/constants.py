@@ -39,9 +39,9 @@ BENCHMARK_GROUPS = MappingProxyType({
 
 BENCHMARK_TO_EVAL_BATCH_SIZE = MappingProxyType({
     "arc": 256,
-    "arc_ru": 256,
+    "arc_ru": 32,
     "hellaswag": 512,
-    "hellaswag_ru": 512,
+    "hellaswag_ru": 64,
     "winogrande": 256,
     # Generative
     "piqa": 256,
