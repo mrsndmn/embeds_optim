@@ -453,9 +453,7 @@ def ru_vocab_experiments() -> list[dict]:
     Test two Russian tokenizer variants (ru-giga and ru-tpro) extended with Russian vocabulary.
 
     With num_gpus=4, per_device_train_batch_size=4:
-      gradient_accumulation_steps = 128 / (4 * 4) = 8 → total_batch_size = 4*4*8 = 128 sequences ≈ 262k tokens
-
-    10 evenly-spaced checkpoints: save_steps = 50000 / 10 = 5000.
+      gradient_accumulation_steps = 128 / (4 * 4) = 8 → total_batch_size = 4*4*8 = 128 sequences ≈ 131k tokens
 
     Jobs:
       45-46: Direct training of embeddings + lm_head (baseline approach)
@@ -468,15 +466,15 @@ def ru_vocab_experiments() -> list[dict]:
     num_gpus = 4
     instance_type = "a100.4gpu"
     per_device_train_batch_size = 4   # recommended for 1B
-    gradient_accumulation_steps = 8   # total_batch_size = 4*4*8 = 128 sequences × 2048 = ~262k tokens
+    gradient_accumulation_steps = 4   # total_batch_size = 4*4*4 = 64 sequences × 2048 = ~131k tokens
     max_sequence_length = 2048
-    max_steps = 50000
+    max_steps = 10000
     warmup_steps = 1000
-    save_steps = 5000                 # 10 checkpoints over 50k steps
+    save_steps = 2000                 # 10 checkpoints over 50k steps
     limit_dataset_items = 0           # no limit
     dataset = "fineweb_edu_translated_ru"
     optimized_params = "embeddings_lm_head"  # Train both embed_tokens and lm_head for extended vocab
-    learning_rate = 5e-5
+    learning_rate = 3e-4
     weight_decay = 0.01
 
     # Use the extended-vocab checkpoints in original_models
@@ -488,7 +486,7 @@ def ru_vocab_experiments() -> list[dict]:
             "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0",
             "Llama-3.2-ru-giga-1B",
             "ft_ru_giga_emb_lmhead",
-            "Llama 1B ru-giga, embeddings + lm_head, 262k-tok",
+            "Llama 1B ru-giga, embeddings + lm_head, 131k-tok",
             "embeddings_lm_head",
             [],
         ),
@@ -496,7 +494,7 @@ def ru_vocab_experiments() -> list[dict]:
             "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B/checkpoint-0",
             "Llama-3.2-ru-tpro-1B",
             "ft_ru_tpro_emb_lmhead",
-            "Llama 1B ru-tpro, embeddings + lm_head, 262k-tok",
+            "Llama 1B ru-tpro, embeddings + lm_head, 131k-tok",
             "embeddings_lm_head",
             [],
         ),
@@ -507,17 +505,17 @@ def ru_vocab_experiments() -> list[dict]:
             "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0",
             "Llama-3.2-ru-giga-1B",
             "ft_ru_giga_lp_2048",
-            "Llama 1B ru-giga, low-dim projection (2048) + lm_head, 262k-tok",
+            "Llama 1B ru-giga, low-dim projection (2048) + lm_head, 131k-tok",
             "embeddings_linear_projection_pretrained_lm_head",
-            ["--embedding_low_dim 2048", "--weight_decay 0.1", "--learning_rate 5e-5"],
+            ["--embedding_low_dim 2048"],
         ),
         (
             "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B/checkpoint-0",
             "Llama-3.2-ru-tpro-1B",
             "ft_ru_tpro_lp_2048",
-            "Llama 1B ru-tpro, low-dim projection (2048) + lm_head, 262k-tok",
+            "Llama 1B ru-tpro, low-dim projection (2048) + lm_head, 131k-tok",
             "embeddings_linear_projection_pretrained_lm_head",
-            ["--embedding_low_dim 2048", "--weight_decay 0.1", "--learning_rate 5e-5"],
+            ["--embedding_low_dim 2048"],
         ),
     ]
 
@@ -534,14 +532,14 @@ def ru_vocab_experiments() -> list[dict]:
             f"--warmup_steps {warmup_steps}",
             f"--save_steps {save_steps}",
             f"--optimized_params {opt_params}",
+            f"--learning_rate {learning_rate}",
+            f"--weight_decay {weight_decay}",
         ]
         # Add extra args for projection jobs, or use defaults for direct training
         if extra_args:
             args_parts.extend(extra_args)
         else:
             args_parts.extend([
-                f"--learning_rate {learning_rate}",
-                f"--weight_decay {weight_decay}",
             ])
         args_for_hash = " ".join(args_parts).strip()
         cmd_hash = hashlib.sha1(args_for_hash.encode("utf-8")).hexdigest()[:8]

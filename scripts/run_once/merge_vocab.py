@@ -34,6 +34,17 @@ def has_cyrillic(text: str) -> bool:
     return bool(CYRILLIC_PATTERN.search(text))
 
 
+def _ensure_pad_token(tokenizer) -> None:
+    """If tokenizer has no pad token, set it to eos_token so padding can be used."""
+    if getattr(tokenizer, "pad_token", None) is not None:
+        return
+    eos = getattr(tokenizer, "eos_token", None)
+    if eos is not None:
+        tokenizer.pad_token = eos
+    else:
+        tokenizer.add_special_tokens({"pad_token": "[PAD]"})  # fallback if no eos
+
+
 def get_input_cyrillic_ids(tokenizer) -> set[int]:
     """Token IDs in input tokenizer that decode to text containing Cyrillic.
     Uses decode() because vocab keys may be stored in a different encoding (e.g. Latin-1)."""
@@ -111,12 +122,28 @@ def build_merged_tokenizer_json(
     for tid in input_cyrillic_ids:
         vocab[_placeholder_token_for_id(tid)] = tid
 
+    # Include input's added_tokens (e.g. 128000, 128001 for Llama special tokens) in model vocab so
+    # there are no holes when the tokenizers library saves OrderedVocab.
+    for item in j.get("added_tokens", []):
+        tid = item.get("id")
+        content = item.get("content")
+        if tid is not None and content is not None and tid < new_id_start:
+            vocab[content] = tid
+
     # Assign new IDs to ru Cyrillic tokens
     merged_cyrillic_ids = []
     for token_str, _ in ru_cyrillic:
         tid = new_id_start + len(merged_cyrillic_ids)
         vocab[token_str] = tid
         merged_cyrillic_ids.append(tid)
+
+    # Fill any remaining holes in [0, max_id] so OrderedVocab has no gaps (e.g. pre-existing BPE gaps)
+    used_ids = set(vocab.values())
+    max_id = max(used_ids) if used_ids else 0
+    for tid in range(max_id + 1):
+        if tid not in used_ids:
+            vocab[_placeholder_token_for_id(tid)] = tid
+            used_ids.add(tid)
 
     # Add Cyrillic merges from ru tokenizer
     ru_backend = ru_tokenizer.backend_tokenizer
@@ -158,9 +185,11 @@ def main():
         torch_dtype=torch.bfloat16,
     )
     input_tokenizer = AutoTokenizer.from_pretrained(args.input_model)
+    _ensure_pad_token(input_tokenizer)
 
     print("Loading ru_vocab tokenizer...")
     ru_tokenizer = AutoTokenizer.from_pretrained(args.ru_vocab_model, trust_remote_code=True)
+    _ensure_pad_token(ru_tokenizer)
 
     original_vocab_size = len(input_tokenizer)
     input_cyrillic_ids = get_input_cyrillic_ids(input_tokenizer)
@@ -184,8 +213,13 @@ def main():
     new_backend = Tokenizer.from_str(tokenizer_json_str)
     merged_tokenizer = PreTrainedTokenizerFast(tokenizer_object=new_backend)
     merged_tokenizer.padding_side = input_tokenizer.padding_side
-    if getattr(input_tokenizer, "pad_token", None) is not None:
-        merged_tokenizer.pad_token = input_tokenizer.pad_token
+    # Copy special tokens from input so eos/bos/unk (and thus pad) are defined
+    for attr in ("eos_token", "bos_token", "unk_token", "pad_token", "cls_token", "sep_token", "mask_token"):
+        if hasattr(input_tokenizer, attr):
+            val = getattr(input_tokenizer, attr, None)
+            if val is not None:
+                setattr(merged_tokenizer, attr, val)
+    _ensure_pad_token(merged_tokenizer)
 
     # Resize embeddings and lm_head via HF built-in, then explicitly init new token rows
     model.resize_token_embeddings(new_vocab_size, mean_resizing=False)
@@ -198,6 +232,24 @@ def main():
     print(f"Saving to {output_dir} (vocab_size={new_vocab_size}, {len(merged_cyrillic_ids)} new Cyrillic token IDs)")
     model.save_pretrained(output_dir)
     merged_tokenizer.save_pretrained(output_dir)
+
+    # Ensure special tokens in tokenizer_config come from the input model (e.g. eos=<|end_of_text|>),
+    # not from ru_vocab_model, so that loading the merged tokenizer preserves Llama semantics.
+    tokenizer_config_path = output_dir / "tokenizer_config.json"
+    if tokenizer_config_path.exists():
+        with open(tokenizer_config_path) as f:
+            config = json.load(f)
+    else:
+        config = {}
+    for attr in ("eos_token", "bos_token", "unk_token", "pad_token", "cls_token", "sep_token", "mask_token"):
+        if hasattr(input_tokenizer, attr):
+            val = getattr(input_tokenizer, attr, None)
+            if val is not None:
+                config[attr] = val
+    if config.get("pad_token") is None and config.get("eos_token") is not None:
+        config["pad_token"] = config["eos_token"]
+    with open(tokenizer_config_path, "w") as f:
+        json.dump(config, f, indent=2, ensure_ascii=False)
 
 
 if __name__ == "__main__":
