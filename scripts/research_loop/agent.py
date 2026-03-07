@@ -99,13 +99,15 @@ Defined in `src/my/constants.py` as `BASELINE_MODELS`.
 ## Experiment plan format
 
 Each experiment plan in `experiments/` follows this structure:
-- **Hypothesis / goal**: what is being tested
-- **Setup**: base model(s), training config, artifact paths
-- **Code changes**: model/tokenizer and trainer files to modify (or "None")
-- **Jobs**: table of jobs with num_gpus, instance_type, batch size, steps
+- **Hypothesis**: what is being tested
+- **Setup**: default num_gpus, instance type, artifact paths, training function name
 - **Results**: benchmark table (filled after evaluation)
 - **Conclusions**: takeaway and next steps
-- **Changelog / notes**: dated log entries
+- **Changelog**: short dated entries
+
+IMPORTANT: `scripts/jobs/run_training.py` is the single source of truth for experiment design.
+All hyperparameters, job configs, model selection, and training arguments must live there.
+Do NOT duplicate this information in experiment `.md` files.
 
 ## Artifacts structure
 
@@ -140,7 +142,7 @@ experiment reports (in experiments/*.md), evaluation results, code in src/my/ an
 
 - **Current working directory**: `{workdir}`
 - **Source code**: `src/my/` (models, trainer, data, constants)
-- **Experiment plans**: `experiments/<slug>.md` — hypothesis, setup, jobs table, results, conclusions
+- **Experiment plans**: `experiments/<slug>.md` — hypothesis, setup, results, conclusions
 - **Training / evaluation**: `scripts/jobs/run_training.py`, `scripts/jobs/run_evaluation.py`
 - **Results aggregation**: `scripts/results.py`
 - **Artifacts**: `artifacts/experiments/<experiment_name>/<model>/checkpoint-<step>/evaluation/*.json`
@@ -1002,18 +1004,18 @@ to `experiments/{experiment_slug}.md`.
 
 Follow the experiment plan format described in your system prompt. Specifically:
 
-1. Read `src/my/constants.py` to know the BASELINE_MODELS.
-2. Read `scripts/jobs/run_training.py` to understand how experiment_configs work.
-3. Read `experiments/example_exp.md` for the plan template.
-4. Write the plan to `experiments/{experiment_slug}.md` with:
-   - Hypothesis / goal
-   - Setup (base models, training config, artifact paths)
-   - Code changes needed (or "None")
-   - Jobs table
-   - Empty results table
+1. Read `experiments/example_exp.md` for the template.
+2. Read `scripts/jobs/run_training.py` to understand existing experiment functions.
+3. Write the plan to `experiments/{experiment_slug}.md` with only:
+   - Hypothesis
+   - Setup (default num_gpus, instance_type, artifact path, training function name)
+   - Empty Results section
    - Conclusions placeholder
-5. After writing, run `git add experiments/{experiment_slug}.md && git commit -m "plan: {experiment_slug}"`.
-6. Print a short summary of the plan.
+   - Changelog section
+4. Do NOT include hyperparameters, jobs table, code changes, or expected outcomes.
+5. Keep the description short and high-level.
+6. After writing, run `git add experiments/{experiment_slug}.md && git commit -m "plan: {experiment_slug}"`.
+7. Print a short summary of the plan.
 """
         try:
             response, final_output = await self.open_session(
@@ -1048,15 +1050,18 @@ Below is the experiment plan. Implement all required code changes.
 
 ### Instructions
 
-1. Read the plan's **Code changes** section to know which files to modify.
-2. Read the relevant source files before editing.
-3. Implement changes in `src/my/` (models, trainer, etc.) as specified. Consider implementation efficiency: avoid for loops in training code and use vectorized operations where possible.
-4. Add the experiment config to `scripts/jobs/run_training.py`:
+1. Read the experiment plan for the hypothesis and intended direction.
+2. Read `scripts/jobs/run_training.py` to understand existing experiment configs.
+3. Read the relevant source files before editing.
+4. Implement changes in `src/my/` (models, trainer, etc.) as needed. Consider implementation efficiency: avoid for loops in training code and use vectorized operations where possible.
+5. Add the experiment config to `scripts/jobs/run_training.py`:
    - Add a function (e.g. `{experiment_slug.replace("-", "_")}_experiments()`) that returns
      a list of experiment_config dicts.
    - Append a call to it in the `experiment_configs` list.
-5. After all changes, commit: `git add -A && git commit -m "feat: implement {experiment_slug}"`.
-6. Print a short summary of all files changed.
+6. Treat `scripts/jobs/run_training.py` as the single source of truth for experiment design and hyperparameters.
+7. Keep experiment markdown files lightweight; do not add jobs tables or detailed hyperparameters there.
+8. After all changes, commit: `git add -A && git commit -m "feat: implement {experiment_slug}"`.
+9. Print a short summary of all files changed.
 """
         try:
             response, final_output = await self.open_session(
@@ -1160,9 +1165,10 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
 2. Note any anomalies (unexpectedly low scores, missing evaluations).
 3. Read and update the experiment plan at `{experiment_plan_path}`: fill in the
    **Results** and **Conclusions** sections with actual numbers.
-4. Commit the updated plan: `git add {experiment_plan_path} && git commit -m "results: update {experiment_slug}"`.
-5. Suggest next steps (hyper-parameter changes, new experiments, further evaluation).
-6. Print a short summary with your findings and recommendations. Format tables using Markdown with space padding for alignment.
+4. Keep the experiment plan slim: do NOT add hyperparameters, jobs tables, or code-change details.
+5. Commit the updated plan: `git add {experiment_plan_path} && git commit -m "results: update {experiment_slug}"`.
+6. Suggest next steps (hyper-parameter changes, new experiments, further evaluation).
+7. Print a short summary with your findings and recommendations. Format tables using Markdown with space padding for alignment.
 """
         try:
             response, final_output = await self.open_session(
