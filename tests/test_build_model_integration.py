@@ -259,6 +259,8 @@ class TestAvailableOptimizedParams:
             "embeddings_linear_projection_reinit_muon",
             "embeddings_linear_projection_pretrained",
             "embeddings_linear_projection_pretrained_lm_head",
+            "full_unfreeze_with_linear_projection",
+            "lora_with_linear_projection",
         }
 
         actual_modes = set(AVAILABLE_OPTIMIZED_PARAMS)
@@ -278,7 +280,9 @@ class TestAvailableOptimizedParams:
             if "embedding" in mode.lower()
         ]
 
-        # Should have 9 embedding-related modes (including muon variant and lm_head variant)
+        # Should have 9 embedding-related modes (modes with "embedding" in the name)
+        # Note: full_unfreeze_with_linear_projection and lora_with_linear_projection
+        # don't have "embedding" in their names but do use embedding features
         assert len(embedding_modes) == 9, (
             f"Expected 9 embedding modes, got {len(embedding_modes)}: {embedding_modes}"
         )

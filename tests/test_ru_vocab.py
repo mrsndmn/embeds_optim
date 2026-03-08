@@ -155,9 +155,11 @@ class TestRuVocabExperimentsConfig:
 
             configs = ru_vocab_experiments()
             assert isinstance(configs, list), "ru_vocab_experiments() should return a list"
-            # Jobs 45-46: embeddings_lm_head (ru-giga, ru-tpro)
-            # Jobs 47-48: embeddings_linear_projection_pretrained (ru-giga, ru-tpro)
-            assert len(configs) == 4, f"Expected 4 configs (2 direct + 2 projection), got {len(configs)}"
+            # 3 experiments on ru-giga checkpoint:
+            # 1. Full unfreeze with linear projection (low_dim=2048)
+            # 2. Full unfreeze without linear projection
+            # 3. LoRA (r=256, rsLoRA) with linear projection (low_dim=2048)
+            assert len(configs) == 3, f"Expected 3 configs, got {len(configs)}"
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
@@ -184,7 +186,7 @@ class TestRuVocabExperimentsConfig:
                 sys.path.remove(scripts_path)
 
     def test_ru_vocab_experiments_uses_correct_models(self):
-        """Configs should use the ru-giga and ru-tpro model checkpoints."""
+        """Configs should use the ru-giga model checkpoint."""
         import sys
         scripts_path = os.path.join(os.getcwd(), "scripts", "jobs")
         if scripts_path not in sys.path:
@@ -206,12 +208,10 @@ class TestRuVocabExperimentsConfig:
                     model_path = parts[idx + 1]
                     model_paths.append(model_path)
 
-            assert len(model_paths) == 4, f"Expected 4 model paths (2 per tokenizer), got {len(model_paths)}"
-            # Each tokenizer should appear twice (once for direct, once for projection)
+            assert len(model_paths) == 3, f"Expected 3 model paths, got {len(model_paths)}"
+            # All should use ru-giga checkpoint
             ru_giga_count = sum(1 for path in model_paths if "ru-giga" in path)
-            ru_tpro_count = sum(1 for path in model_paths if "ru-tpro" in path)
-            assert ru_giga_count == 2, f"Expected 2 ru-giga configs, got {ru_giga_count}"
-            assert ru_tpro_count == 2, f"Expected 2 ru-tpro configs, got {ru_tpro_count}"
+            assert ru_giga_count == 3, f"Expected 3 ru-giga configs, got {ru_giga_count}"
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
@@ -238,7 +238,7 @@ class TestRuVocabExperimentsConfig:
                 sys.path.remove(scripts_path)
 
     def test_ru_vocab_experiments_uses_correct_optimized_params(self):
-        """Configs should use either embeddings_lm_head or embeddings_linear_projection_pretrained."""
+        """Configs should use full_unfreeze_with_linear_projection, full, or lora_with_linear_projection."""
         import sys
         scripts_path = os.path.join(os.getcwd(), "scripts", "jobs")
         if scripts_path not in sys.path:
@@ -249,29 +249,45 @@ class TestRuVocabExperimentsConfig:
 
             configs = ru_vocab_experiments()
 
-            # Jobs 45-46: embeddings_lm_head
-            # Jobs 47-48: embeddings_linear_projection_pretrained
-            embeddings_lm_head_count = 0
-            projection_count = 0
+            # 3 experiments:
+            # 1. full_unfreeze_with_linear_projection
+            # 2. full
+            # 3. lora_with_linear_projection
+            full_unfreeze_lp_count = 0
+            full_count = 0
+            lora_lp_count = 0
 
             for config in configs:
                 args = config["args"]
-                if "--optimized_params embeddings_lm_head" in args:
-                    embeddings_lm_head_count += 1
-                elif "--optimized_params embeddings_linear_projection_pretrained" in args:
-                    projection_count += 1
-                    # Projection jobs should have embedding_low_dim=2048
+                if "--optimized_params full_unfreeze_with_linear_projection" in args:
+                    full_unfreeze_lp_count += 1
+                    # Should have embedding_low_dim=2048
                     assert "--embedding_low_dim 2048" in args, (
-                        f"Projection config should have embedding_low_dim=2048: {args}"
+                        f"full_unfreeze_with_linear_projection config should have embedding_low_dim=2048: {args}"
+                    )
+                elif "--optimized_params lora_with_linear_projection" in args:
+                    lora_lp_count += 1
+                    # Should have embedding_low_dim=2048
+                    assert "--embedding_low_dim 2048" in args, (
+                        f"lora_with_linear_projection config should have embedding_low_dim=2048: {args}"
+                    )
+                elif "--optimized_params full" in args:
+                    full_count += 1
+                    # Should NOT have embedding_low_dim
+                    assert "--embedding_low_dim" not in args, (
+                        f"full config should NOT have embedding_low_dim: {args}"
                     )
                 else:
                     raise AssertionError(f"Config has unexpected optimized_params: {args}")
 
-            assert embeddings_lm_head_count == 2, (
-                f"Expected 2 embeddings_lm_head configs, got {embeddings_lm_head_count}"
+            assert full_unfreeze_lp_count == 1, (
+                f"Expected 1 full_unfreeze_with_linear_projection config, got {full_unfreeze_lp_count}"
             )
-            assert projection_count == 2, (
-                f"Expected 2 projection configs, got {projection_count}"
+            assert full_count == 1, (
+                f"Expected 1 full config, got {full_count}"
+            )
+            assert lora_lp_count == 1, (
+                f"Expected 1 lora_with_linear_projection config, got {lora_lp_count}"
             )
         finally:
             if scripts_path in sys.path:
@@ -297,49 +313,37 @@ class TestRuVocabExperimentsConfig:
                 assert config["instance_type"] == "a100.4gpu", (
                     f"Expected instance_type='a100.4gpu', got {config['instance_type']}"
                 )
-                assert config["experiment_slug"] == "ru_vocab", (
-                    f"Expected experiment_slug='ru_vocab', got {config['experiment_slug']}"
+                assert config["experiment_slug"] == "ru_vocab_full_unfreeze", (
+                    f"Expected experiment_slug='ru_vocab_full_unfreeze', got {config['experiment_slug']}"
                 )
 
                 # Check training hyperparameters in args
                 assert "--gradient_accumulation_steps 8" in args, (
                     "gradient_accumulation_steps should be 8"
                 )
-                assert "--per_device_train_batch_size 4" in args, (
-                    "per_device_train_batch_size should be 4"
+                assert "--per_device_train_batch_size 2" in args, (
+                    "per_device_train_batch_size should be 2"
                 )
                 assert "--max_sequence_length 2048" in args, (
                     "max_sequence_length should be 2048"
                 )
-                assert "--max_steps 50000" in args, (
-                    "max_steps should be 50000"
+                assert "--max_steps 10000" in args, (
+                    "max_steps should be 10000"
                 )
                 assert "--warmup_steps 1000" in args, (
                     "warmup_steps should be 1000"
                 )
-                assert "--save_steps 5000" in args, (
-                    "save_steps should be 5000"
+                assert "--save_steps 2000" in args, (
+                    "save_steps should be 2000"
                 )
 
-                # Learning rate and weight decay differ between direct and projection jobs
-                if "--optimized_params embeddings_lm_head" in args:
-                    # Jobs 45-46: Direct training with standard hyperparams
-                    assert "--learning_rate 5e-05" in args or "--learning_rate 5e-5" in args, (
-                        "embeddings_lm_head jobs should have learning_rate=5e-05"
-                    )
-                    assert "--weight_decay 0.01" in args, (
-                        "embeddings_lm_head jobs should have weight_decay=0.01"
-                    )
-                elif "--optimized_params embeddings_linear_projection_pretrained" in args:
-                    # Jobs 47-48: Projection with SAME LR as direct (5e-5), not lower (5e-6)
-                    # Per user instructions: "IMPORTANT: For the low-dim projection jobs (Jobs 47-48),
-                    # do NOT override the learning rate to 5e-6. Use the default learning rate of 5e-5"
-                    assert "--learning_rate 5e-05" in args or "--learning_rate 5e-5" in args, (
-                        "projection jobs should use default learning_rate=5e-05 (same as direct training)"
-                    )
-                    assert "--weight_decay 0.1" in args, (
-                        "projection jobs should have weight_decay=0.1"
-                    )
+                # Learning rate and weight decay should be same for all full unfreeze experiments
+                assert "--learning_rate 0.0003" in args or "--learning_rate 3e-4" in args or "--learning_rate 3e-04" in args, (
+                    f"All jobs should have learning_rate=3e-4, got: {args}"
+                )
+                assert "--weight_decay 0.01" in args, (
+                    f"All jobs should have weight_decay=0.01, got: {args}"
+                )
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
@@ -431,23 +435,35 @@ class TestFinewebEduTranslatedRuDataset:
 # Embeddings mode tests (already exists, but verify for ru-vocab)
 # ---------------------------------------------------------------------------
 
-class TestEmbeddingsLmHeadModeForRuVocab:
-    """Verify that optimized_params='embeddings_lm_head' works as expected for ru-vocab."""
+class TestFullUnfreezeAndLoraModesForRuVocab:
+    """Verify that optimized_params modes for ru-vocab work as expected."""
 
-    def test_embeddings_lm_head_in_available_optimized_params(self):
-        """'embeddings_lm_head' should be in AVAILABLE_OPTIMIZED_PARAMS."""
+    def test_full_unfreeze_with_linear_projection_in_available_optimized_params(self):
+        """'full_unfreeze_with_linear_projection' should be in AVAILABLE_OPTIMIZED_PARAMS."""
         from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS
 
-        assert "embeddings_lm_head" in AVAILABLE_OPTIMIZED_PARAMS, (
-            "'embeddings_lm_head' should be in AVAILABLE_OPTIMIZED_PARAMS"
+        assert "full_unfreeze_with_linear_projection" in AVAILABLE_OPTIMIZED_PARAMS, (
+            "'full_unfreeze_with_linear_projection' should be in AVAILABLE_OPTIMIZED_PARAMS"
         )
 
-    def test_embeddings_lm_head_mode_freezes_backbone(self):
-        """In embeddings_lm_head mode, only embed_tokens and lm_head should be trainable.
+    def test_full_in_available_optimized_params(self):
+        """'full' should be in AVAILABLE_OPTIMIZED_PARAMS."""
+        from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS
 
-        This is a conceptual test - actual behavior is tested in integration tests.
-        We just verify that the logic exists.
-        """
+        assert "full" in AVAILABLE_OPTIMIZED_PARAMS, (
+            "'full' should be in AVAILABLE_OPTIMIZED_PARAMS"
+        )
+
+    def test_lora_with_linear_projection_in_available_optimized_params(self):
+        """'lora_with_linear_projection' should be in AVAILABLE_OPTIMIZED_PARAMS."""
+        from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS
+
+        assert "lora_with_linear_projection" in AVAILABLE_OPTIMIZED_PARAMS, (
+            "'lora_with_linear_projection' should be in AVAILABLE_OPTIMIZED_PARAMS"
+        )
+
+    def test_build_model_tokenizer_import(self):
+        """Verify that build_model_tokenizer can be imported."""
         # This would require building a model, so we just verify the import
         from my.trainer.build_model_tokenizer import build_model_tokenizer  # noqa: F401
         # Actual freeze/unfreeze logic is tested in test_build_model_integration.py
