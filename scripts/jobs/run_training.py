@@ -383,7 +383,7 @@ def ru_vocab_experiments() -> list[dict]:
     num_gpus = 4
     instance_type = "a100.4gpu"
     per_device_train_batch_size = 2  # Reduced for full unfreeze (3B-like recommendation)
-    gradient_accumulation_steps = 8  # Increased to maintain total_batch_size=128
+    gradient_accumulation_steps = 16  # Increased to maintain total_batch_size=128 (2*4*16=128)
     max_sequence_length = 2048
     max_steps = 10000
     warmup_steps = 1000

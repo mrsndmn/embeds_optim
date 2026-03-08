@@ -408,7 +408,8 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         model.add_adapter(lora_config, adapter_name="lora_1")
 
         # Manually unfreeze the linear projection components and lm_head
-        # (PEFT freezes all base model params by default)
+        # (PEFT freezes all base model params by default, including high_dim_embed)
+        # high_dim_embed remains frozen (implicitly, by PEFT)
         for p in composite.low_dim_embed.parameters():
             p.requires_grad = True
         for p in composite.linear.parameters():

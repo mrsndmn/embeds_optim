@@ -318,8 +318,8 @@ class TestRuVocabExperimentsConfig:
                 )
 
                 # Check training hyperparameters in args
-                assert "--gradient_accumulation_steps 8" in args, (
-                    "gradient_accumulation_steps should be 8"
+                assert "--gradient_accumulation_steps 16" in args, (
+                    "gradient_accumulation_steps should be 16 (for total_batch_size=128: 2*4*16=128)"
                 )
                 assert "--per_device_train_batch_size 2" in args, (
                     "per_device_train_batch_size should be 2"

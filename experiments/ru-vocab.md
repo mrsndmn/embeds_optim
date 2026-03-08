@@ -2,7 +2,10 @@
 
 ## Hypothesis
 
-Adapt pretrained Llama 3.2 1B to Russian by extending tokenizer vocabulary and training only embedding-related components on Russian text (`fineweb_edu_translated_ru`), while keeping the backbone frozen.
+Adapt pretrained Llama 3.2 1B to Russian by extending tokenizer vocabulary and training on Russian text (`fineweb_edu_translated_ru`). Test three approaches:
+1. Full model unfreeze with linear projection embeddings (low_dim=2048)
+2. Full model unfreeze without projection (like original Llama)
+3. LoRA adapters (r=256, rsLoRA) with linear projection embeddings (low_dim=2048)
 
 ---
 
