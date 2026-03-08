@@ -320,6 +320,102 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         for p in model.model.embed_tokens.parameters():
             p.requires_grad = True
 
+    elif optimized_params == "full_unfreeze_with_linear_projection":
+        # Full model unfreeze + linear projection embeddings.
+        # All model parameters are trainable, including the backbone.
+        # Embeddings use the projection architecture: linear(low_dim_embed(ids)) + high_dim_embed(ids).
+        # Useful for full adaptation with the linear projection trick (e.g., Russian vocab adaptation).
+        # low_dim_embed: normal(mean=0, std=1e-5) (near-zero init).
+        # linear: normal(mean=0, std=1e-5) (near-zero init).
+        # high_dim_embed: keep pretrained weights (trainable).
+        # All other layers: keep pretrained weights (trainable).
+        low_dim = training_args.embedding_low_dim
+
+        config.use_embedding_linear_projection = True
+        config.embedding_low_dim = low_dim
+
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=config.vocab_size,
+            embedding_low_dim=low_dim,
+            hidden_size=config.hidden_size,
+            padding_idx=config.pad_token_id,
+        )
+
+        model.model.embed_tokens = composite
+        # Do not tie lm_head to embed when using linear projection.
+        _untie_lm_head_embeds(model, config)
+
+        # Initialize low_dim_embed and linear with near-zero init (normal, std=1e-5)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+        print(f"[build_model] full_unfreeze_with_linear_projection: high_dim_embed keeps pretrained weights (trainable)")
+        print(f"[build_model] full_unfreeze_with_linear_projection: low_dim_embed and linear init with normal(0, 1e-5)")
+        print(f"[build_model] full_unfreeze_with_linear_projection: all model parameters are trainable (full unfreeze)")
+
+        # All parameters are already trainable by default, so no freezing/unfreezing needed
+
+    elif optimized_params == "lora_with_linear_projection":
+        # LoRA (r=256, rsLoRA) + linear projection embeddings.
+        # Backbone: LoRA adapters with r=256, rsLoRA scaling.
+        # Embeddings: linear projection architecture with low_dim_embed and linear trainable.
+        # high_dim_embed: frozen (pretrained).
+        # lm_head: trainable (saved as module).
+        # Useful for efficient adaptation with linear projection trick.
+        from peft import LoraConfig, TaskType
+
+        low_dim = training_args.embedding_low_dim
+
+        config.use_embedding_linear_projection = True
+        config.embedding_low_dim = low_dim
+
+        old_embed = model.model.embed_tokens
+        composite = LlamaLinearProjectionEmbedding(
+            high_dim_embed=old_embed,
+            vocab_size=config.vocab_size,
+            embedding_low_dim=low_dim,
+            hidden_size=config.hidden_size,
+            padding_idx=config.pad_token_id,
+        )
+
+        model.model.embed_tokens = composite
+        # Do not tie lm_head to embed when using linear projection.
+        _untie_lm_head_embeds(model, config)
+
+        # Initialize low_dim_embed and linear with near-zero init (normal, std=1e-5)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        if composite.linear.bias is not None:
+            nn.init.zeros_(composite.linear.bias)
+        print(f"[build_model] lora_with_linear_projection: high_dim_embed keeps pretrained weights (frozen)")
+        print(f"[build_model] lora_with_linear_projection: low_dim_embed and linear init with normal(0, 1e-5)")
+        print(f"[build_model] lora_with_linear_projection: LoRA r=256, use_rslora=True")
+
+        # Apply LoRA to the backbone
+        lora_config = LoraConfig(
+            task_type=TaskType.CAUSAL_LM,
+            inference_mode=False,
+            r=256,  # rank
+            lora_alpha=256,  # scaling factor (will be adjusted by rsLoRA)
+            lora_dropout=0.0,
+            use_rslora=True,  # use rsLoRA scaling (alpha / sqrt(r))
+            # Exclude embeddings from LoRA (we handle them separately with linear projection)
+            target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        )
+        model.add_adapter(lora_config, adapter_name="lora_1")
+
+        # Manually unfreeze the linear projection components and lm_head
+        # (PEFT freezes all base model params by default)
+        for p in composite.low_dim_embed.parameters():
+            p.requires_grad = True
+        for p in composite.linear.parameters():
+            p.requires_grad = True
+        for p in model.lm_head.parameters():
+            p.requires_grad = True
+
     elif optimized_params == "lora":
         from peft import LoraConfig, TaskType
 

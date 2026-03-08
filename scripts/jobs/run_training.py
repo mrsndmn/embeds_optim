@@ -371,60 +371,53 @@ def selective_embeddings_weight_decay_experiments() -> list[dict]:
 
 
 def ru_vocab_experiments() -> list[dict]:
-    """Russian vocabulary adaptation jobs for extended-vocab Llama 1B checkpoints."""
+    """Russian vocabulary adaptation jobs for extended-vocab Llama 1B checkpoints.
+
+    Full unfreeze experiments on ru-giga vocab checkpoint:
+    1. Full unfreeze with linear projection (low_dim=2048)
+    2. Full unfreeze without linear projection (like original Llama)
+    3. LoRA (r=256, rsLoRA) with linear projection (low_dim=2048)
+    """
     experiment_group = "ru-vocab"
-    experiment_slug = "ru_vocab"
+    experiment_slug = "ru_vocab_full_unfreeze"
     num_gpus = 4
     instance_type = "a100.4gpu"
-    per_device_train_batch_size = 4
-    gradient_accumulation_steps = 4
+    per_device_train_batch_size = 2  # Reduced for full unfreeze (3B-like recommendation)
+    gradient_accumulation_steps = 8  # Increased to maintain total_batch_size=128
     max_sequence_length = 2048
     max_steps = 10000
     warmup_steps = 1000
     save_steps = 2000
     limit_dataset_items = 0
     dataset = "fineweb_edu_translated_ru"
-    optimized_params = "embeddings_lm_head"
     learning_rate = 3e-4
     weight_decay = 0.01
+    model_checkpoint = "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0"
+    model_slug = "Llama-3.2-ru-giga-1B"
 
     variants = [
         (
-            "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0",
-            "Llama-3.2-ru-giga-1B",
-            "ft_ru_giga_emb_lmhead",
-            "Llama 1B ru-giga, embeddings + lm_head, 131k-tok",
-            "embeddings_lm_head",
-            [],
-        ),
-        (
-            "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B/checkpoint-0",
-            "Llama-3.2-ru-tpro-1B",
-            "ft_ru_tpro_emb_lmhead",
-            "Llama 1B ru-tpro, embeddings + lm_head, 131k-tok",
-            "embeddings_lm_head",
-            [],
-        ),
-        (
-            "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0",
-            "Llama-3.2-ru-giga-1B",
-            "ft_ru_giga_lp_2048",
-            "Llama 1B ru-giga, low-dim projection (2048) + lm_head, 131k-tok",
-            "embeddings_linear_projection_pretrained_lm_head",
+            "ft_ru_giga_full_unfreeze_lp_2048",
+            "Llama 1B ru-giga, full unfreeze + linear projection (2048), 131k-tok",
+            "full_unfreeze_with_linear_projection",
             ["--embedding_low_dim 2048"],
         ),
         (
-            "artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B/checkpoint-0",
-            "Llama-3.2-ru-tpro-1B",
-            "ft_ru_tpro_lp_2048",
-            "Llama 1B ru-tpro, low-dim projection (2048) + lm_head, 131k-tok",
-            "embeddings_linear_projection_pretrained_lm_head",
+            "ft_ru_giga_full_unfreeze",
+            "Llama 1B ru-giga, full unfreeze (no projection), 131k-tok",
+            "full",
+            [],
+        ),
+        (
+            "ft_ru_giga_lora_r256_lp_2048",
+            "Llama 1B ru-giga, LoRA (r=256, rsLoRA) + linear projection (2048), 131k-tok",
+            "lora_with_linear_projection",
             ["--embedding_low_dim 2048"],
         ),
     ]
 
     configs = []
-    for model_checkpoint, model_slug, description_short, description, opt_params, extra_args in variants:
+    for description_short, description, opt_params, extra_args in variants:
         args_parts = [
             f"--model_checkpoint {model_checkpoint}",
             f"--dataset {dataset}",
