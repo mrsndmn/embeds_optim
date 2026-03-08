@@ -76,7 +76,7 @@ class MyTrainingArguments(TrainingArguments):
     # DataLoading
     dataset: str = field(default="fineweb_edu")  # fineweb_edu | fineweb_edu_translated_ru
     translated_ru_dataset_path: str = field(
-        default="./artifacts/datasets/fineweb_edu_translated_ru",
+        default="./artifacts/datasets/fineweb_edu_translated_ru_shuffled",
         metadata={"help": "Path to converted TransWebEdu parquet dir (fineweb-edu format). Used when dataset=fineweb_edu_translated_ru."},
     )
     limit_dataset_items: int = field(default=0)
