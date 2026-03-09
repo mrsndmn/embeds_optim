@@ -225,11 +225,12 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         }
 
     elif optimized_params == "embeddings_linear_projection_pretrained":
-        # Pretrained high_dim_embed (frozen) + near-zero init low_dim_embed + near-zero init linear projection.
-        # This avoids catastrophic interference with pretrained embeddings.
-        # low_dim_embed and linear: normal(mean=0, std=1e-5) (near-zero init).
+        # Pretrained high_dim_embed (frozen) + full-scale low_dim_embed + zero-init linear.
+        # low_dim_embed: normal(mean=0, std=initializer_range) — full scale.
+        # linear: zeros — LP correction is zero at init, avoids Adam second-moment mismatch.
         # high_dim_embed: keep pretrained weights (frozen).
         low_dim = training_args.embedding_low_dim
+        lp_embed_std = config.initializer_range
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -247,13 +248,12 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # Do not tie lm_head to embed when using linear projection.
         _untie_lm_head_embeds(model, config)
 
-        # Initialize low_dim_embed and linear with near-zero init (normal, std=1e-5)
-        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
-        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=lp_embed_std)
+        nn.init.zeros_(composite.linear.weight)
         if composite.linear.bias is not None:
             nn.init.zeros_(composite.linear.bias)
         print(f"[build_model] embeddings_linear_projection_pretrained: high_dim_embed keeps pretrained weights (frozen)")
-        print(f"[build_model] embeddings_linear_projection_pretrained: low_dim_embed and linear init with normal(0, 1e-5)")
+        print(f"[build_model] embeddings_linear_projection_pretrained: low_dim_embed init normal(0, {lp_embed_std}), linear init zeros")
 
         freeze_model(model)
         for p in composite.low_dim_embed.parameters():
@@ -266,10 +266,12 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # This allows training both the projection path and the output layer simultaneously
         # while keeping the pretrained high_dim embeddings and backbone frozen.
         # Useful for vocabulary extension scenarios (e.g., Russian vocab adaptation).
-        # low_dim_embed and linear: normal(mean=0, std=1e-5) (near-zero init).
+        # low_dim_embed: normal(mean=0, std=initializer_range) — full scale.
+        # linear: zeros — LP correction is zero at init, avoids Adam second-moment mismatch.
         # high_dim_embed: keep pretrained weights (frozen).
         # lm_head: keep pretrained weights (trainable).
         low_dim = training_args.embedding_low_dim
+        lp_embed_std = config.initializer_range
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -287,13 +289,12 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # Do not tie lm_head to embed when using linear projection.
         _untie_lm_head_embeds(model, config)
 
-        # Initialize low_dim_embed and linear with near-zero init (normal, std=1e-5)
-        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
-        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=lp_embed_std)
+        nn.init.zeros_(composite.linear.weight)
         if composite.linear.bias is not None:
             nn.init.zeros_(composite.linear.bias)
         print(f"[build_model] embeddings_linear_projection_pretrained_lm_head: high_dim_embed keeps pretrained weights (frozen)")
-        print(f"[build_model] embeddings_linear_projection_pretrained_lm_head: low_dim_embed and linear init with normal(0, 1e-5)")
+        print(f"[build_model] embeddings_linear_projection_pretrained_lm_head: low_dim_embed init normal(0, {lp_embed_std}), linear init zeros")
         print(f"[build_model] embeddings_linear_projection_pretrained_lm_head: lm_head keeps pretrained weights (trainable)")
 
         freeze_model(model)
@@ -325,11 +326,19 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # All model parameters are trainable, including the backbone.
         # Embeddings use the projection architecture: linear(low_dim_embed(ids)) + high_dim_embed(ids).
         # Useful for full adaptation with the linear projection trick (e.g., Russian vocab adaptation).
-        # low_dim_embed: normal(mean=0, std=1e-5) (near-zero init).
-        # linear: normal(mean=0, std=1e-5) (near-zero init).
+        # low_dim_embed: normal(mean=0, std=initializer_range) — full scale, matches new token init in high_dim_embed.
+        # linear: zeros — LP correction is zero at init, so pretrained high_dim_embed is undisturbed.
         # high_dim_embed: keep pretrained weights (trainable).
         # All other layers: keep pretrained weights (trainable).
+        #
+        # Init rationale: initialising both low_dim_embed and linear near-zero (std=1e-5) creates an
+        # Adam second-moment mismatch. linear.weight gradient is proportional to low_dim_embed output,
+        # so while low_dim_embed is near-zero, linear accumulates a tiny second moment. Once low_dim_embed
+        # grows, linear suddenly gets large gradients against a near-zero second moment → oversized Adam
+        # steps → loss spike. Fix: linear=zeros keeps LP correction=0 at init; low_dim_embed at full
+        # scale ensures linear's second moment builds correctly from step 1.
         low_dim = training_args.embedding_low_dim
+        lp_embed_std = config.initializer_range  # matches scale of new Russian token rows in high_dim_embed
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -347,13 +356,12 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # Do not tie lm_head to embed when using linear projection.
         _untie_lm_head_embeds(model, config)
 
-        # Initialize low_dim_embed and linear with near-zero init (normal, std=1e-5)
-        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
-        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=lp_embed_std)
+        nn.init.zeros_(composite.linear.weight)
         if composite.linear.bias is not None:
             nn.init.zeros_(composite.linear.bias)
         print(f"[build_model] full_unfreeze_with_linear_projection: high_dim_embed keeps pretrained weights (trainable)")
-        print(f"[build_model] full_unfreeze_with_linear_projection: low_dim_embed and linear init with normal(0, 1e-5)")
+        print(f"[build_model] full_unfreeze_with_linear_projection: low_dim_embed init normal(0, {lp_embed_std}), linear init zeros")
         print(f"[build_model] full_unfreeze_with_linear_projection: all model parameters are trainable (full unfreeze)")
 
         # All parameters are already trainable by default, so no freezing/unfreezing needed
@@ -361,13 +369,14 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
     elif optimized_params == "lora_with_linear_projection":
         # LoRA (r=256, rsLoRA) + linear projection embeddings.
         # Backbone: LoRA adapters with r=256, rsLoRA scaling.
-        # Embeddings: linear projection architecture with low_dim_embed and linear trainable.
-        # high_dim_embed: frozen (pretrained).
+        # Embeddings: all composite params trainable (high_dim_embed, low_dim_embed, linear).
         # lm_head: trainable (saved as module).
         # Useful for efficient adaptation with linear projection trick.
+        # See full_unfreeze_with_linear_projection for init rationale.
         from peft import LoraConfig, TaskType
 
         low_dim = training_args.embedding_low_dim
+        lp_embed_std = config.initializer_range  # matches scale of new Russian token rows in high_dim_embed
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -385,13 +394,12 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # Do not tie lm_head to embed when using linear projection.
         _untie_lm_head_embeds(model, config)
 
-        # Initialize low_dim_embed and linear with near-zero init (normal, std=1e-5)
-        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=1e-5)
-        nn.init.normal_(composite.linear.weight, mean=0.0, std=1e-5)
+        nn.init.normal_(composite.low_dim_embed.weight, mean=0.0, std=lp_embed_std)
+        nn.init.zeros_(composite.linear.weight)
         if composite.linear.bias is not None:
             nn.init.zeros_(composite.linear.bias)
-        print(f"[build_model] lora_with_linear_projection: high_dim_embed keeps pretrained weights (frozen)")
-        print(f"[build_model] lora_with_linear_projection: low_dim_embed and linear init with normal(0, 1e-5)")
+        print(f"[build_model] lora_with_linear_projection: high_dim_embed keeps pretrained weights (trainable)")
+        print(f"[build_model] lora_with_linear_projection: low_dim_embed init normal(0, {lp_embed_std}), linear init zeros")
         print(f"[build_model] lora_with_linear_projection: LoRA r=256, use_rslora=True")
 
         # Apply LoRA to the backbone
@@ -407,12 +415,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         )
         model.add_adapter(lora_config, adapter_name="lora_1")
 
-        # Manually unfreeze the linear projection components and lm_head
-        # (PEFT freezes all base model params by default, including high_dim_embed)
-        # high_dim_embed remains frozen (implicitly, by PEFT)
-        for p in composite.low_dim_embed.parameters():
-            p.requires_grad = True
-        for p in composite.linear.parameters():
+        for p in composite.parameters():
             p.requires_grad = True
         for p in model.lm_head.parameters():
             p.requires_grad = True
