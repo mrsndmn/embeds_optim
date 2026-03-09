@@ -50,6 +50,7 @@ from .telegram_notify import (
     parse_kill_s3_bakup_command,
     parse_q_command,
     parse_s3_backup_command,
+    parse_s3_backup_list_command,
     parse_status_command,
     send_telegram_reply,
     send_telegram_reply_markdown,
@@ -421,6 +422,49 @@ def _start_s3_backup(workdir: str, experiment_slug: str) -> tuple[int, str, str]
         start_new_session=True,
     )
     return proc.pid, cmd, s3_uri
+
+
+def _list_s3_backups(experiment_slug: str) -> tuple[bool, str]:
+    """List existing backups in S3 for the given experiment slug.
+
+    Returns (success, message).
+    """
+    s3_prefix = f"s3://gigaeye-kandinsky-spark/AIRI-FusionBrain/{experiment_slug}/"
+    cmd = [
+        "s3cmd",
+        "--config", "/workspace-SR004.nfs2/s3cmd/.s3cfg",
+        "ls", s3_prefix,
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode != 0:
+            return False, f"s3cmd failed (code={result.returncode}): {result.stderr or result.stdout}"
+        lines = [ln.strip() for ln in result.stdout.strip().splitlines() if ln.strip()]
+        if not lines:
+            return True, f"No backups found at {s3_prefix}"
+        # s3cmd ls output format: "2024-01-15 12:00  size  s3://bucket/path/file"
+        out_lines = [f"Backups at {s3_prefix}:"]
+        for ln in lines:
+            parts = ln.split()
+            if len(parts) >= 4:
+                size = parts[2]
+                uri = parts[3]
+                name = uri.rsplit("/", 1)[-1] if "/" in uri else uri
+                out_lines.append(f"  {name} ({size} bytes)")
+            else:
+                out_lines.append(f"  {ln}")
+        return True, "\n".join(out_lines)
+    except subprocess.TimeoutExpired:
+        return False, "s3cmd ls timed out"
+    except FileNotFoundError:
+        return False, "s3cmd not found"
+    except Exception as exc:
+        return False, f"Error listing S3: {exc}"
 
 
 def _kill_s3_backups(state: PipelineState) -> tuple[int, list[int]]:
@@ -1053,6 +1097,16 @@ async def async_main() -> None:
                     msg = f"S3 backup processes killed: {killed}."
                     if alive:
                         msg += f"\nStill alive: {', '.join(str(x) for x in alive)}"
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        msg,
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                if parse_s3_backup_list_command(text):
+                    ok, msg = _list_s3_backups(args.experiment_slug)
                     send_telegram_reply(
                         token,
                         chat_id,

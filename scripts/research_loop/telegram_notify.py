@@ -38,6 +38,8 @@ CMD_STATUS = "/status"
 CMD_S3_BACKUP = "/s3_backup"
 # Kill running s3 backup processes
 CMD_KILL_S3_BAKUP = "/kill_s3_bakup"
+# List existing backups in s3
+CMD_S3_BACKUP_LIST = "/s3_backup_list"
 
 # Reaction to set on the message when /experiment_changes is received (eyes emoji)
 REACTION_EYES = "👀"
@@ -715,6 +717,12 @@ def parse_kill_s3_bakup_command(text: str) -> bool:
     return t == CMD_KILL_S3_BAKUP or t.startswith(CMD_KILL_S3_BAKUP + " ")
 
 
+def parse_s3_backup_list_command(text: str) -> bool:
+    """True if text is /s3_backup_list or /s3_backup_list ..."""
+    t = text.strip()
+    return t == CMD_S3_BACKUP_LIST or t.startswith(CMD_S3_BACKUP_LIST + " ")
+
+
 def get_telegram_admin_user_ids() -> Set[str]:
     """Return set of Telegram user IDs allowed to run commands (from TELEGRAM_ADMIN_USER_ID)."""
     raw = os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()
@@ -731,5 +739,6 @@ HELP_MESSAGE = """\
 /kill_q — stop the /q handler
 /status — show running agents, pipeline state, and git commit
 /s3_backup — run detached backup of ./artifacts to s3
+/s3_backup_list — list existing backups in s3
 /kill_s3_bakup — stop running s3 backup process(es)
 """
