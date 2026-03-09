@@ -546,7 +546,7 @@ if __name__ == "__main__":
             print(f"\033[35mForce enabled: re-running even though directory exists:\033[0m {output_dir}")
 
         base_cmd = (
-            f"cd {workdir} && ./scripts/jobs/prepare_multinode_accelerate.sh scripts/train.py {training_args} --output_dir {output_dir} --logging_dir {output_dir}/logs "
+            f"cd {workdir} && ./scripts/jobs/prepare_multinode_accelerate.sh scripts/train.py {training_args} --disable_tqdm 1 --output_dir {output_dir} --logging_dir {output_dir}/logs "
         )
 
         job_desc = (

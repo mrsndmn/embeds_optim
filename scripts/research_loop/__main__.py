@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import multiprocessing
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -25,6 +27,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 import dotenv
+from mls.manager.job.utils import FINAL_JOB_STATUSES
 
 from .agent import AgentHelper, _langfuse
 from .base import (
@@ -448,6 +451,7 @@ def _format_status(
     experiment_proc: Optional[multiprocessing.Process],
     q_proc: Optional[multiprocessing.Process],
     experiment_slug: str,
+    profile: str,
 ) -> str:
     """Build /status message: active tasks, stage progress, q state, git info."""
     lines: List[str] = []
@@ -491,6 +495,95 @@ def _format_status(
         lines.append("Task: —")
         lines.append("Current stage: —")
         lines.append(f"Experiment: {experiment_slug}")
+
+    def _iter_string_values(data: Any) -> List[str]:
+        out: List[str] = []
+        if isinstance(data, str):
+            out.append(data)
+        elif isinstance(data, dict):
+            for value in data.values():
+                out.extend(_iter_string_values(value))
+        elif isinstance(data, list):
+            for value in data:
+                out.extend(_iter_string_values(value))
+        return out
+
+    def _extract_master_host_prefix(status_payload: dict[str, Any]) -> Optional[str]:
+        for raw in _iter_string_values(status_payload):
+            dotted = re.search(r"\.(lm-mpi-job-[a-z0-9-]+)", raw)
+            if dotted:
+                return dotted.group(1)
+            master = re.search(r"(lm-mpi-job-[a-z0-9-]+)-mpimaster-0", raw)
+            if master:
+                return master.group(1)
+        return None
+
+    def _eta_from_payload(payload: dict[str, Any]) -> str:
+        eta_hms = payload.get("estimated_remaining_hms")
+        if isinstance(eta_hms, str) and eta_hms.strip():
+            return eta_hms
+        eta_seconds = payload.get("estimated_remaining_seconds")
+        if isinstance(eta_seconds, (int, float)):
+            total = max(0, int(eta_seconds))
+            hours, rem = divmod(total, 3600)
+            minutes, seconds = divmod(rem, 60)
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        return "unknown"
+
+    def _read_run_jobs_metric(prefix: str) -> Optional[dict[str, Any]]:
+        path = Path("/workspace-SR004.nfs2/arkhip/run-jobs") / f"{prefix}.json"
+        if not path.exists():
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def _collect_training_job_names(state: PipelineState) -> List[str]:
+        names: List[str] = []
+        names.extend(state.pending_jobs)
+        training_stage = state.completed_stages.get("training", {})
+        names.extend(training_stage.get("succeeded_jobs", []))
+        for item in training_stage.get("failed_jobs", []):
+            if isinstance(item, dict) and item.get("job_name"):
+                names.append(str(item["job_name"]))
+        for item in training_stage.get("launched_jobs", []):
+            if isinstance(item, dict) and item.get("job_name"):
+                names.append(str(item["job_name"]))
+        seen: set[str] = set()
+        unique: List[str] = []
+        for name in names:
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            unique.append(name)
+        return unique
+
+    if state_for_backup is not None:
+        training_job_names = _collect_training_job_names(state_for_backup)
+        if training_job_names:
+            tracker = JobTracker(profile=profile)
+            lines.append(f"Training jobs: {len(training_job_names)} tracked")
+            for job_name in training_job_names:
+                try:
+                    info = tracker.get_status(job_name)
+                    raw_status = str(info.get("status", "unknown"))
+                except Exception as exc:
+                    lines.append(f"  {job_name}: status unknown ({exc})")
+                    continue
+
+                if raw_status in FINAL_JOB_STATUSES:
+                    lines.append(f"  {job_name}: finished ({raw_status})")
+                    continue
+
+                prefix = _extract_master_host_prefix(info)
+                eta = "unknown"
+                if prefix:
+                    payload = _read_run_jobs_metric(prefix)
+                    if payload is not None:
+                        eta = _eta_from_payload(payload)
+                lines.append(f"  {job_name}: in progress ({raw_status}), eta {eta}")
+
     if q_proc is not None and q_proc.is_alive():
         lines.append("Q handler: running")
     else:
@@ -916,7 +1009,7 @@ async def async_main() -> None:
 
                 if parse_status_command(text):
                     status_text = _format_status(
-                        workdir, experiment_proc, q_proc, args.experiment_slug,
+                        workdir, experiment_proc, q_proc, args.experiment_slug, args.profile,
                     )
                     send_telegram_reply(
                         token, chat_id, status_text,
