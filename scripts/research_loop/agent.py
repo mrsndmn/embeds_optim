@@ -1293,3 +1293,135 @@ pending_jobs_stage must be either "training" or "evaluation".
             except json.JSONDecodeError as e:
                 self._log.warning("Failed to parse determine_pipeline_restart JSON: %s", e)
         return ("planning", new_changes, [], "training")
+
+    async def decide_training_job_impact(
+        self,
+        failed_job_name: str,
+        failed_job_status: str,
+        debug_response: str,
+        git_head_before: str,
+        git_head_after: str,
+        git_status_before: str,
+        git_status_after: str,
+        in_progress_jobs: List[Dict[str, Any]],
+        jobs_table_text: str,
+    ) -> Dict[str, Any]:
+        """Decide if debug fix affects running jobs and which jobs to restart.
+
+        Returns a dict with keys:
+        - code_changed: bool
+        - affects_running_jobs: bool
+        - restart_jobs: list[str]
+        - keep_jobs: list[str]
+        - reason: str
+        """
+        prompt = f"""\
+Training stage failed for job `{failed_job_name}` (status: `{failed_job_status}`), and a debug pass has just completed.
+You must decide whether code was changed and exactly which currently running jobs must be restarted.
+
+## Inputs
+
+### Git state before debug
+- HEAD: {git_head_before or "(empty)"}
+- `git status --porcelain`:
+{git_status_before or "(clean)"}
+
+### Git state after debug
+- HEAD: {git_head_after or "(empty)"}
+- `git status --porcelain`:
+{git_status_after or "(clean)"}
+
+### Agent debug response
+{debug_response or "(empty)"}
+
+### In-progress training jobs (structured)
+{json.dumps(in_progress_jobs, ensure_ascii=False, indent=2)}
+
+### `mls job table --limit 10 --description <filter>` output
+{jobs_table_text or "(empty)"}
+
+## Task
+
+1. Determine if relevant code/config changed (`code_changed`).
+2. Determine if those changes can affect any currently running training jobs (`affects_running_jobs`).
+3. Output exact job names to restart (`restart_jobs`) and to keep running (`keep_jobs`).
+4. `restart_jobs` and `keep_jobs` must be disjoint and only contain names from the in-progress job list.
+
+Respond with a single JSON object only:
+{{
+  "code_changed": true,
+  "affects_running_jobs": true,
+  "restart_jobs": ["job-a", "job-b"],
+  "keep_jobs": ["job-c"],
+  "reason": "short explanation"
+}}
+"""
+        response = await self.run_oneshot(
+            prompt,
+            langfuse_context={"operation": "decide_training_job_impact"},
+        )
+        response = response.strip()
+        start = response.find("{")
+        end = response.rfind("}") + 1
+
+        in_progress_names = [
+            str(j.get("job_name", "")).strip() for j in in_progress_jobs if j.get("job_name")
+        ]
+        in_progress_set = set(in_progress_names)
+
+        fallback_code_changed = (
+            bool(git_head_before) and bool(git_head_after) and git_head_before != git_head_after
+        ) or (git_status_before != git_status_after)
+        fallback_restart = sorted(in_progress_set) if fallback_code_changed else []
+        fallback_keep = sorted(in_progress_set - set(fallback_restart))
+        fallback = {
+            "code_changed": fallback_code_changed,
+            "affects_running_jobs": bool(fallback_restart),
+            "restart_jobs": fallback_restart,
+            "keep_jobs": fallback_keep,
+            "reason": "Fallback decision used due to parse/validation failure",
+        }
+
+        if start < 0 or end <= start:
+            return fallback
+
+        try:
+            data = json.loads(response[start:end])
+        except json.JSONDecodeError:
+            return fallback
+
+        code_changed = bool(data.get("code_changed", False))
+        affects_running_jobs = bool(data.get("affects_running_jobs", False))
+
+        raw_restart = data.get("restart_jobs", [])
+        raw_keep = data.get("keep_jobs", [])
+        reason = str(data.get("reason", "")).strip()
+
+        restart_jobs = (
+            [str(x).strip() for x in raw_restart if str(x).strip() in in_progress_set]
+            if isinstance(raw_restart, list)
+            else []
+        )
+        keep_jobs = (
+            [str(x).strip() for x in raw_keep if str(x).strip() in in_progress_set]
+            if isinstance(raw_keep, list)
+            else []
+        )
+
+        # Normalize to disjoint partition over known running jobs.
+        restart_set = set(restart_jobs)
+        keep_set = set(keep_jobs) - restart_set
+        unassigned = in_progress_set - restart_set - keep_set
+        keep_set |= unassigned
+
+        if code_changed and not restart_set and in_progress_set and affects_running_jobs:
+            restart_set = set(in_progress_set)
+            keep_set = set()
+
+        return {
+            "code_changed": code_changed,
+            "affects_running_jobs": bool(restart_set) if code_changed else False,
+            "restart_jobs": sorted(restart_set),
+            "keep_jobs": sorted(keep_set),
+            "reason": reason,
+        }

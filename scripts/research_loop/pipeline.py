@@ -299,6 +299,13 @@ class ResearchPipeline:
             if result.status != StageStatus.FAILED:
                 return result
 
+            debug_already_ran = bool(result.extra.get("debug_already_ran"))
+            if debug_already_ran:
+                logger.info(
+                    "Stage '%s' already performed immediate debug in-stage; skipping pipeline-level debug",
+                    stage.name,
+                )
+
             # -- failure: invoke agent to debug ----------------------------
             if attempt >= ctx.max_retries:
                 logger.error(
@@ -306,6 +313,10 @@ class ResearchPipeline:
                     stage.name, ctx.max_retries,
                 )
                 return result
+
+            if debug_already_ran:
+                logger.info("Retrying stage '%s' after in-stage debug…", stage.name)
+                continue
 
             logger.warning(
                 "Stage '%s' failed (attempt %d): %s — invoking agent to debug",
