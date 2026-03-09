@@ -16,8 +16,11 @@ import asyncio
 import logging
 import multiprocessing
 import os
+import signal
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -41,7 +44,9 @@ from .telegram_notify import (
     parse_help_command,
     parse_kill_command,
     parse_kill_q_command,
+    parse_kill_s3_bakup_command,
     parse_q_command,
+    parse_s3_backup_command,
     parse_status_command,
     send_telegram_reply,
     send_telegram_reply_markdown,
@@ -334,6 +339,110 @@ def _state_indicates_in_progress(state: PipelineState) -> bool:
     return False
 
 
+def _is_pid_alive(pid: int) -> bool:
+    """Check whether process with pid exists."""
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _backup_command(workdir: str, experiment_slug: str, dt: Optional[datetime] = None) -> tuple[str, str]:
+    now = dt or datetime.now(timezone.utc)
+    date_time = now.strftime("%Y%m%d_%H%M%S")
+    archive_name = f"artifacts_{date_time}.tar"
+    s3_uri = f"s3://gigaeye-kandinsky-spark/AIRI-FusionBrain/{experiment_slug}/{archive_name}"
+    artifacts_path = os.path.join(workdir, "artifacts")
+    cmd = (
+        f'tar -cvf - "{artifacts_path}" | '
+        "s3cmd --multipart-chunk-size-mb=500 --config /workspace-SR004.nfs2/s3cmd/.s3cfg "
+        f'put - "{s3_uri}"'
+    )
+    return cmd, s3_uri
+
+
+def _ensure_state_for_slug(workdir: str, experiment_slug: str) -> PipelineState:
+    state = PipelineState.load(workdir)
+    if state is not None and state.experiment_slug == experiment_slug:
+        return state
+    state = PipelineState(
+        experiment_slug=experiment_slug,
+        experiment_changes="",
+        experiment_goal="",
+        stages=[],
+    )
+    state.save(workdir)
+    return state
+
+
+def _collect_running_s3_backups(state: PipelineState) -> list[dict[str, Any]]:
+    running: list[dict[str, Any]] = []
+    for item in state.s3_backups:
+        pid_raw = item.get("pid")
+        try:
+            pid = int(pid_raw)
+        except (TypeError, ValueError):
+            continue
+        if _is_pid_alive(pid):
+            running.append(item)
+    return running
+
+
+def _pop_finished_s3_backups(state: PipelineState) -> list[dict[str, Any]]:
+    running: list[dict[str, Any]] = []
+    finished: list[dict[str, Any]] = []
+    for item in state.s3_backups:
+        pid_raw = item.get("pid")
+        try:
+            pid = int(pid_raw)
+        except (TypeError, ValueError):
+            finished.append(item)
+            continue
+        if _is_pid_alive(pid):
+            running.append(item)
+        else:
+            finished.append(item)
+    state.s3_backups = running
+    return finished
+
+
+def _start_s3_backup(workdir: str, experiment_slug: str) -> tuple[int, str, str]:
+    cmd, s3_uri = _backup_command(workdir, experiment_slug)
+    proc = subprocess.Popen(  # noqa: S603
+        ["bash", "-lc", cmd],
+        cwd=workdir,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return proc.pid, cmd, s3_uri
+
+
+def _kill_s3_backups(state: PipelineState) -> tuple[int, list[int]]:
+    killed = 0
+    alive: list[int] = []
+    for item in state.s3_backups:
+        pid_raw = item.get("pid")
+        try:
+            pid = int(pid_raw)
+        except (TypeError, ValueError):
+            continue
+        if not _is_pid_alive(pid):
+            continue
+        try:
+            os.killpg(pid, signal.SIGTERM)
+            killed += 1
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                killed += 1
+            except OSError:
+                alive.append(pid)
+    return killed, alive
+
+
 def _format_status(
     workdir: str,
     experiment_proc: Optional[multiprocessing.Process],
@@ -342,13 +451,13 @@ def _format_status(
 ) -> str:
     """Build /status message: active tasks, stage progress, q state, git info."""
     lines: List[str] = []
+    state_for_backup = PipelineState.load(workdir)
     if experiment_proc is not None and experiment_proc.is_alive():
-        state = PipelineState.load(workdir)
+        state = state_for_backup
         if state is not None:
             elapsed = ""
             if state.started_at:
                 try:
-                    from datetime import datetime, timezone
                     start = datetime.fromisoformat(state.started_at.replace("Z", "+00:00"))
                     delta = datetime.now(timezone.utc) - start
                     total_sec = int(delta.total_seconds())
@@ -386,6 +495,21 @@ def _format_status(
         lines.append("Q handler: running")
     else:
         lines.append("Q handler: idle")
+    if state_for_backup is not None:
+        running_backups = _collect_running_s3_backups(state_for_backup)
+        if running_backups:
+            lines.append(f"S3 backup: running ({len(running_backups)})")
+            for item in running_backups:
+                lines.append(
+                    f"  pid={item.get('pid')} target={item.get('s3_uri', '—')}"
+                )
+                lines.append(
+                    f"  cmd: {item.get('command', '—')}"
+                )
+        else:
+            lines.append("S3 backup: idle")
+    else:
+        lines.append("S3 backup: idle")
     try:
         rev = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -716,6 +840,8 @@ async def async_main() -> None:
         # Prime offset so we only process messages sent after pipeline started
         offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
         poll_timeout = 30
+        backup_check_interval_sec = 10 * 60
+        next_backup_check_at = time.monotonic() + backup_check_interval_sec
         while True:
             if experiment_proc is not None and not experiment_proc.is_alive():
                 experiment_proc.join()
@@ -723,6 +849,23 @@ async def async_main() -> None:
             if q_proc is not None and not q_proc.is_alive():
                 q_proc.join()
                 q_proc = None
+
+            now = time.monotonic()
+            if now >= next_backup_check_at:
+                state = PipelineState.load(workdir)
+                if state is not None and state.experiment_slug == args.experiment_slug and state.s3_backups:
+                    finished = _pop_finished_s3_backups(state)
+                    if finished:
+                        state.save(workdir)
+                        for item in finished:
+                            send_telegram_reply(
+                                token,
+                                chat_id,
+                                "S3 backup finished.\n"
+                                f"pid={item.get('pid', '—')}\n"
+                                f"target={item.get('s3_uri', '—')}",
+                            )
+                next_backup_check_at = time.monotonic() + backup_check_interval_sec
 
             offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
             for text, message_id, user_id in messages:
@@ -742,9 +885,20 @@ async def async_main() -> None:
                         experiment_proc.terminate()
                         experiment_proc.join(timeout=10)
                         experiment_proc = None
-                    PipelineState.clear(workdir)
+                    state = PipelineState.load(workdir)
+                    if state is not None:
+                        backups = list(state.s3_backups)
+                        state.current_stage = None
+                        state.current_attempt = 1
+                        state.completed_stages = {}
+                        state.pending_jobs = []
+                        state.experiment_changes = ""
+                        state.s3_backups = backups
+                        state.save(workdir)
+                    else:
+                        PipelineState.clear(workdir)
                     send_telegram_reply(
-                        token, chat_id, "Experiment handler killed and state cleaned.",
+                        token, chat_id, "Experiment handler killed and pipeline state cleaned.",
                         reply_to_message_id=message_id,
                     )
                     continue
@@ -766,6 +920,50 @@ async def async_main() -> None:
                     )
                     send_telegram_reply(
                         token, chat_id, status_text,
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                if parse_s3_backup_command(text):
+                    state = _ensure_state_for_slug(workdir, args.experiment_slug)
+                    _collect_running_s3_backups(state)
+                    pid, cmd, s3_uri = _start_s3_backup(workdir, args.experiment_slug)
+                    s3_dir = s3_uri.rsplit("/", 1)[0] + "/"
+                    state.s3_backups.append(
+                        {
+                            "pid": pid,
+                            "command": cmd,
+                            "s3_uri": s3_uri,
+                            "s3_dir": s3_dir,
+                            "started_at": datetime.now(timezone.utc).isoformat(),
+                        }
+                    )
+                    state.save(workdir)
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        "Started detached S3 backup process.\n"
+                        f"pid={pid}\n"
+                        f"directory={s3_dir}\n"
+                        f"target={s3_uri}\n"
+                        f"cmd={cmd}",
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                if parse_kill_s3_bakup_command(text):
+                    state = _ensure_state_for_slug(workdir, args.experiment_slug)
+                    _collect_running_s3_backups(state)
+                    killed, alive = _kill_s3_backups(state)
+                    state.s3_backups = []
+                    state.save(workdir)
+                    msg = f"S3 backup processes killed: {killed}."
+                    if alive:
+                        msg += f"\nStill alive: {', '.join(str(x) for x in alive)}"
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        msg,
                         reply_to_message_id=message_id,
                     )
                     continue

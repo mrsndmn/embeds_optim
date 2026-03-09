@@ -129,6 +129,7 @@ class PipelineState:
     current_attempt: int = 1
     completed_stages: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     pending_jobs: List[str] = field(default_factory=list)
+    s3_backups: List[Dict[str, Any]] = field(default_factory=list)
     started_at: str = ""
     updated_at: str = ""
 
@@ -161,6 +162,7 @@ class PipelineState:
             "current_attempt": self.current_attempt,
             "completed_stages": self.completed_stages,
             "pending_jobs": self.pending_jobs,
+            "s3_backups": self.s3_backups,
             "started_at": self.started_at,
             "updated_at": self.updated_at,
         }
@@ -191,6 +193,7 @@ class PipelineState:
             current_attempt=data.get("current_attempt", 1),
             completed_stages=data.get("completed_stages", {}),
             pending_jobs=data.get("pending_jobs", []),
+            s3_backups=data.get("s3_backups", []),
             started_at=data.get("started_at", ""),
             updated_at=data.get("updated_at", ""),
         )
