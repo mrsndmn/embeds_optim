@@ -340,7 +340,7 @@ def _format_status(
     q_proc: Optional[multiprocessing.Process],
     experiment_slug: str,
 ) -> str:
-    """Build /status message: pipeline state, q state, git hash and branch."""
+    """Build /status message: active tasks, stage progress, q state, git info."""
     lines: List[str] = []
     if experiment_proc is not None and experiment_proc.is_alive():
         state = PipelineState.load(workdir)
@@ -357,10 +357,13 @@ def _format_status(
                     elapsed = f", elapsed {h}h {m}m {s}s"
                 except Exception:
                     pass
+            stage_name = state.current_stage or "—"
             lines.append(
-                f"Pipeline: running (stage: {state.current_stage or '—'}, "
+                f"Pipeline: running (stage: {stage_name}, "
                 f"attempt {state.current_attempt}{elapsed})"
             )
+            lines.append("Task: /experiment_changes")
+            lines.append(f"Current stage: {stage_name}")
             lines.append(f"Experiment: {state.experiment_slug}")
             if state.experiment_changes:
                 changes = state.experiment_changes.strip()
@@ -371,9 +374,13 @@ def _format_status(
                 lines.append("Experiment changes: —")
         else:
             lines.append("Pipeline: running")
+            lines.append("Task: /experiment_changes")
+            lines.append("Current stage: —")
             lines.append(f"Experiment: {experiment_slug}")
     else:
         lines.append("Pipeline: idle")
+        lines.append("Task: —")
+        lines.append("Current stage: —")
         lines.append(f"Experiment: {experiment_slug}")
     if q_proc is not None and q_proc.is_alive():
         lines.append("Q handler: running")
