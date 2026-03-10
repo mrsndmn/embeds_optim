@@ -226,7 +226,8 @@ def main():
     init_new_token_embeddings(model, merged_cyrillic_ids, init_std=args.init_std)
 
     model.config.vocab_size = new_vocab_size
-    model.config.merged_cyrillic_token_ids = merged_cyrillic_ids
+    # Don't save merged_cyrillic_token_ids to config to avoid bloating config files (32k+ IDs)
+    # model.config.merged_cyrillic_token_ids = merged_cyrillic_ids
     model.vocab_size = new_vocab_size
 
     print(f"Saving to {output_dir} (vocab_size={new_vocab_size}, {len(merged_cyrillic_ids)} new Cyrillic token IDs)")
