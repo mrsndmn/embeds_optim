@@ -62,7 +62,7 @@ echo "ARGS: $@"
 # Disable trace before launching to avoid spurious errors during cleanup
 set +x
 
-${ENV_PREFIX}/python ${ENV_PREFIX}/accelerate launch \
+exec ${ENV_PREFIX}/python ${ENV_PREFIX}/accelerate launch \
     --config_file $ACCELERATE_CONFIG_FILE \
     --machine_rank ${RANK:-0} \
     --num_processes $((${NUM_GPUS:-1} * ${WORLD_SIZE:-1})) \
