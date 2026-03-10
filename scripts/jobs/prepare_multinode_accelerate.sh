@@ -59,6 +59,9 @@ fi
 
 echo "ARGS: $@"
 
+# Disable trace before launching to avoid spurious errors during cleanup
+set +x
+
 ${ENV_PREFIX}/python ${ENV_PREFIX}/accelerate launch \
     --config_file $ACCELERATE_CONFIG_FILE \
     --machine_rank ${RANK:-0} \

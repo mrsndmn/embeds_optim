@@ -352,15 +352,26 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
-def _backup_command(workdir: str, experiment_slug: str, dt: Optional[datetime] = None) -> tuple[str, str]:
+def _s3cmd_path(python_executable: str) -> str:
+    """Full path to s3cmd in the project Python environment."""
+    return str(Path(python_executable).parent / "s3cmd")
+
+
+def _backup_command(
+    workdir: str,
+    experiment_slug: str,
+    python_executable: str,
+    dt: Optional[datetime] = None,
+) -> tuple[str, str]:
     now = dt or datetime.now(timezone.utc)
     date_time = now.strftime("%Y%m%d_%H%M%S")
     archive_name = f"artifacts_{date_time}.tar"
     s3_uri = f"s3://gigaeye-kandinsky-spark/AIRI-FusionBrain/{experiment_slug}/{archive_name}"
     artifacts_path = os.path.join(workdir, "artifacts")
+    s3cmd = _s3cmd_path(python_executable)
     cmd = (
         f'tar -cvf - "{artifacts_path}" | '
-        "s3cmd --multipart-chunk-size-mb=500 --config /workspace-SR004.nfs2/s3cmd/.s3cfg "
+        f"{s3cmd} --multipart-chunk-size-mb=500 --config /workspace-SR004.nfs2/s3cmd/.s3cfg "
         f'put - "{s3_uri}"'
     )
     return cmd, s3_uri
@@ -411,27 +422,39 @@ def _pop_finished_s3_backups(state: PipelineState) -> list[dict[str, Any]]:
     return finished
 
 
-def _start_s3_backup(workdir: str, experiment_slug: str) -> tuple[int, str, str]:
-    cmd, s3_uri = _backup_command(workdir, experiment_slug)
-    proc = subprocess.Popen(  # noqa: S603
-        ["bash", "-lc", cmd],
-        cwd=workdir,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+def _start_s3_backup(
+    workdir: str, experiment_slug: str, python_executable: str
+) -> tuple[int, str, str]:
+    cmd, s3_uri = _backup_command(workdir, experiment_slug, python_executable)
+    log_dir = Path("/workspace-SR004.nfs2/arkhip/run/s3-backup")
+    log_dir.mkdir(parents=True, exist_ok=True)
+    project = Path(workdir).name
+    pid = os.getpid()
+    stdout_path = log_dir / f"{project}{pid}_stdout.log"
+    stderr_path = log_dir / f"{project}{pid}_stderr.log"
+    with open(stdout_path, "w") as fout, open(stderr_path, "w") as ferr:
+        proc = subprocess.Popen(  # noqa: S603
+            ["bash", "-lc", cmd],
+            cwd=workdir,
+            stdout=fout,
+            stderr=ferr,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
     return proc.pid, cmd, s3_uri
 
 
-def _list_s3_backups(experiment_slug: str) -> tuple[bool, str]:
+def _list_s3_backups(
+    experiment_slug: str, python_executable: str
+) -> tuple[bool, str]:
     """List existing backups in S3 for the given experiment slug.
 
     Returns (success, message).
     """
     s3_prefix = f"s3://gigaeye-kandinsky-spark/AIRI-FusionBrain/{experiment_slug}/"
+    s3cmd = _s3cmd_path(python_executable)
     cmd = [
-        "s3cmd",
+        s3cmd,
         "--config", "/workspace-SR004.nfs2/s3cmd/.s3cfg",
         "ls", s3_prefix,
     ]
@@ -977,7 +1000,7 @@ async def async_main() -> None:
         # Prime offset so we only process messages sent after pipeline started
         offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
         poll_timeout = 30
-        backup_check_interval_sec = 10 * 60
+        backup_check_interval_sec = 1 * 60
         next_backup_check_at = time.monotonic() + backup_check_interval_sec
         while True:
             if experiment_proc is not None and not experiment_proc.is_alive():
@@ -1063,8 +1086,20 @@ async def async_main() -> None:
 
                 if parse_s3_backup_command(text):
                     state = _ensure_state_for_slug(workdir, args.experiment_slug)
-                    _collect_running_s3_backups(state)
-                    pid, cmd, s3_uri = _start_s3_backup(workdir, args.experiment_slug)
+                    running_backups = _collect_running_s3_backups(state)
+                    if running_backups:
+                        pids = [str(b.get("pid", "?")) for b in running_backups]
+                        send_telegram_reply(
+                            token,
+                            chat_id,
+                            f"Backup already running (pid={', '.join(pids)}). "
+                            "Use /kill_s3_backup to stop it first.",
+                            reply_to_message_id=message_id,
+                        )
+                        continue
+                    pid, cmd, s3_uri = _start_s3_backup(
+                        workdir, args.experiment_slug, python_executable
+                    )
                     s3_dir = s3_uri.rsplit("/", 1)[0] + "/"
                     state.s3_backups.append(
                         {
@@ -1106,7 +1141,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_s3_backup_list_command(text):
-                    ok, msg = _list_s3_backups(args.experiment_slug)
+                    ok, msg = _list_s3_backups(args.experiment_slug, python_executable)
                     send_telegram_reply(
                         token,
                         chat_id,
