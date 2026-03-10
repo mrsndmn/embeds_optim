@@ -59,8 +59,11 @@ fi
 
 echo "ARGS: $@"
 
-# Disable trace before launching to avoid spurious errors during cleanup
+# Disable trace and errexit before launching to avoid spurious errors during cleanup
+# The "set -e" causes NFS "Stale file handle" errors during shell cleanup to fail the job
+# even though training completed successfully
 set +x
+set +e
 
 exec ${ENV_PREFIX}/python ${ENV_PREFIX}/accelerate launch \
     --config_file $ACCELERATE_CONFIG_FILE \
