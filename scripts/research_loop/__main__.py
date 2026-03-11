@@ -58,8 +58,10 @@ from .telegram_notify import (
     parse_s3_backup_list_command,
     parse_status_command,
     send_telegram_reply,
+    send_telegram_reply_html,
     send_telegram_reply_markdown,
     set_message_reaction,
+    _escape_html,
 )
 from .stages import (
     AnalysisStage,

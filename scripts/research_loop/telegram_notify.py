@@ -520,6 +520,67 @@ def send_telegram_reply(
     return result
 
 
+def _escape_html(text: str) -> str:
+    """Escape HTML special characters for Telegram parse_mode=HTML."""
+    return (
+        str(text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def send_telegram_reply_html(
+    token: str,
+    chat_id: str,
+    html: str,
+    reply_to_message_id: Optional[int] = None,
+) -> List[requests.Response]:
+    """Send a reply with parse_mode=HTML. Splits at TELEGRAM_TEXT_LIMIT on newlines only."""
+    if not html.strip():
+        return []
+    limit = TELEGRAM_TEXT_LIMIT
+    if len(html) <= limit:
+        parts = [html]
+    else:
+        parts = []
+        rest = html
+        while rest:
+            if len(rest) <= limit:
+                parts.append(rest)
+                break
+            chunk = rest[:limit]
+            last_nl = chunk.rfind("\n")
+            if last_nl > limit // 2:
+                split_at = last_nl + 1
+            else:
+                split_at = limit
+            parts.append(rest[:split_at])
+            rest = rest[split_at:].lstrip("\n")
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    result: List[requests.Response] = []
+    for i, part in enumerate(parts):
+        payload: Dict[str, object] = {
+            "chat_id": chat_id,
+            "text": part,
+            "parse_mode": "HTML",
+        }
+        if reply_to_message_id is not None and i == 0:
+            payload["reply_to_message_id"] = reply_to_message_id
+        try:
+            resp = requests.post(url, json=payload, timeout=10)
+            result.append(resp)
+            if resp.status_code != 200:
+                logger.warning(
+                    "Telegram API returned %s: %s",
+                    resp.status_code,
+                    resp.text[:200],
+                )
+        except requests.RequestException as exc:
+            logger.warning("Failed to send Telegram reply: %s", exc)
+    return result
+
+
 def send_telegram_reply_markdown(
     token: str,
     chat_id: str,
