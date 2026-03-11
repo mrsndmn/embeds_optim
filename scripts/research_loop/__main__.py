@@ -1142,20 +1142,6 @@ async def async_main() -> None:
                     )
                     continue
 
-                experiment_slug_arg = parse_experiment_command(text)
-                if experiment_slug_arg is not None:
-                    current_experiment_slug = experiment_slug_arg
-                    _save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
-                    slugs = list_experiment_plans(workdir)
-                    note = " (no experiments/*.md yet)" if current_experiment_slug not in slugs else ""
-                    send_telegram_reply(
-                        token,
-                        chat_id,
-                        f"Current experiment set to `{current_experiment_slug}`.{note}",
-                        reply_to_message_id=message_id,
-                    )
-                    continue
-
                 if parse_experiment_list_command(text):
                     slugs = list_experiment_plans(workdir)
                     if not slugs:
@@ -1170,6 +1156,20 @@ async def async_main() -> None:
                         token,
                         chat_id,
                         msg,
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                experiment_slug_arg = parse_experiment_command(text)
+                if experiment_slug_arg is not None:
+                    current_experiment_slug = experiment_slug_arg
+                    _save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
+                    slugs = list_experiment_plans(workdir)
+                    note = " (no experiments/*.md yet)" if current_experiment_slug not in slugs else ""
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        f"Current experiment set to `{current_experiment_slug}`.{note}",
                         reply_to_message_id=message_id,
                     )
                     continue
