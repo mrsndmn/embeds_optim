@@ -52,6 +52,7 @@ CMD_EXPERIMENT_LIST = "/experiment_list"
 CMD_DISABLE_STAGE = "/disable_stage"
 # List all pipeline stages (disabled marked with (*))
 CMD_LIST_STAGES = "/list_stages"
+CMD_LISTE_STAGES = "/liste_stages"
 
 # Reaction to set on the message when /experiment_changes is received (eyes emoji)
 REACTION_EYES = "👀"
@@ -840,9 +841,14 @@ def parse_disable_stage_command(text: str) -> Optional[str]:
 
 
 def parse_list_stages_command(text: str) -> bool:
-    """True if text is /list_stages or /list_stages ..."""
+    """True if text is /list_stages or /liste_stages (or with trailing text)."""
     t = text.strip()
-    return t == CMD_LIST_STAGES or t.startswith(CMD_LIST_STAGES + " ")
+    return (
+        t == CMD_LIST_STAGES
+        or t.startswith(CMD_LIST_STAGES + " ")
+        or t == CMD_LISTE_STAGES
+        or t.startswith(CMD_LISTE_STAGES + " ")
+    )
 
 
 def get_telegram_admin_user_ids() -> Set[str]:
@@ -862,7 +868,7 @@ HELP_MESSAGE = """\
 /model opus | sonnet — switch Claude code agent model (affects next pipeline and /q)
 /restart — exit the bot so a supervisor can restart it (run under supervisor for this to work)
 /disable_stage <stage> — disable a pipeline stage (skipped on next run)
-/list_stages — list all stages; disabled stages marked with (*)
+/list_stages — list all stages; disabled stages marked with (*) (alias: /liste_stages)
 /kill — stop the /experiment_changes handler and clear its state
 /kill_q — stop the /q handler
 /status — show running agents, pipeline state, and git commit

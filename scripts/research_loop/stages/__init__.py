@@ -9,6 +9,7 @@ from .coding import CodingStage
 from .testing import TestingStage
 from .review import ReviewStage
 from .analysis import AnalysisStage
+from .reflection import ReflectionStage
 
 __all__ = [
     "HypothesisStage",
@@ -20,4 +21,5 @@ __all__ = [
     "EvaluationStage",
     "ResultsStage",
     "AnalysisStage",
+    "ReflectionStage",
 ]

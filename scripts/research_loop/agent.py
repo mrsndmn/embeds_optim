@@ -1195,6 +1195,62 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
         finally:
             await self.close_session()
 
+    async def reflect_on_pipeline(
+        self,
+        state_summary: str,
+        workdir: str,
+    ) -> str:
+        """Read pipeline code and last run state, then propose improvements.
+
+        No code changes are made. Returns a plain-text proposal.
+        """
+        prompt = f"""\
+## Task: reflect on the research loop pipeline
+
+You are analysing your own pipeline code (in `scripts/research_loop/`) and the
+last pipeline run. Your goal is to identify concrete improvements.
+
+**IMPORTANT: Do NOT make any code changes. Do NOT write, edit, or commit files.
+Only read files and produce a written proposal.**
+
+## Last pipeline run summary
+
+{state_summary or "(no run state available)"}
+
+## Instructions
+
+1. Read the key pipeline files to understand the current implementation:
+   - `scripts/research_loop/__main__.py`
+   - `scripts/research_loop/pipeline.py`
+   - `scripts/research_loop/agent.py`
+   - `scripts/research_loop/stages/` (all stage files)
+   - `scripts/research_loop/base.py`
+
+2. Analyse the last run summary above: what stages ran, what succeeded or failed,
+   any patterns in errors or retries.
+
+3. Identify up to 5 concrete improvement proposals, covering any of:
+   - Bugs or error-handling gaps
+   - Prompt quality issues (agent prompts that are unclear or under-specified)
+   - Missing features or pipeline gaps
+   - Efficiency improvements (unnecessary retries, slow polls, etc.)
+   - Robustness improvements (better state recovery, clearer logging, etc.)
+
+4. For each proposal write:
+   - **Title**: short name
+   - **Problem**: what is wrong or missing
+   - **Proposal**: specific change to make (file + rough approach)
+   - **Priority**: high / medium / low
+
+5. End with a one-paragraph executive summary.
+
+Do not make any changes to the code. Only output the proposals.
+"""
+        return await self.run_oneshot(
+            prompt,
+            langfuse_context={"operation": "reflection"},
+        )
+
     async def determine_pipeline_restart(
         self,
         state_summary: str,
@@ -1208,7 +1264,7 @@ The evaluation pipeline has finished. Here are the aggregated benchmark results:
         which stage the pending job IDs belong to.
         """
         stages_list = (
-            "planning, coding, testing, review, training, evaluation, results, analysis"
+            "planning, coding, testing, review, training, evaluation, results, analysis, reflection"
         )
         prompt = f"""\
 The research pipeline is running. The user sent a new /experiment_changes request
@@ -1228,6 +1284,7 @@ the user specified any MLS job IDs to track (for training or evaluation stages).
 - **evaluation**: launch and wait for evaluation jobs
 - **results**: aggregate results table
 - **analysis**: analyze results and update experiment plan
+- **reflection**: read pipeline code and last run, propose improvements (no code changes)
 
 ## Current pipeline state
 

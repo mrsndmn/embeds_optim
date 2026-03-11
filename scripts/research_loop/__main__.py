@@ -71,6 +71,7 @@ from .stages import (
     EvaluationStage,
     ExperimentPlanningStage,
     HypothesisStage,
+    ReflectionStage,
     ResultsStage,
     ReviewStage,
     TestingStage,
@@ -142,6 +143,7 @@ ALL_STAGES = [
     "evaluation",
     "results",
     "analysis",
+    "reflection",
 ]
 
 DEFAULT_STAGES = [
@@ -153,6 +155,7 @@ DEFAULT_STAGES = [
     "evaluation",
     "results",
     "analysis",
+    "reflection",
 ]
 
 
@@ -166,6 +169,7 @@ STAGE_MAP = {
     "evaluation": EvaluationStage,
     "results": ResultsStage,
     "analysis": AnalysisStage,
+    "reflection": ReflectionStage,
 }
 
 
@@ -193,6 +197,9 @@ def _run_experiment_worker_async(
     optional pending_jobs (returned by the agent from free-form text).
     """
     setup_logging(verbose=True)
+    bot_state = _load_bot_state_full(workdir)
+    disabled = list(bot_state.get("disabled_stages") or [])
+
     state = PipelineState.load(workdir)
     if resume_from_state or (state is not None and state.experiment_slug == experiment_slug):
         # Respect existing state: resume pipeline (e.g. after bot restart)
@@ -201,7 +208,7 @@ def _run_experiment_worker_async(
                 experiment_slug=experiment_slug,
                 experiment_changes=experiment_changes,
                 experiment_goal=experiment_goal or "",
-                stages=[s.name for s in resolve_stages(DEFAULT_STAGES, skip=[], start_from=None)],
+                stages=[s.name for s in resolve_stages(DEFAULT_STAGES, skip=disabled, start_from=None)],
                 claude_model=claude_model,
             )
         else:
@@ -220,7 +227,7 @@ def _run_experiment_worker_async(
     else:
         # Fresh run: clear and create new state
         PipelineState.clear(workdir)
-        stages_resolved = resolve_stages(DEFAULT_STAGES, skip=[], start_from=None)
+        stages_resolved = resolve_stages(DEFAULT_STAGES, skip=disabled, start_from=None)
         state = PipelineState(
             experiment_slug=experiment_slug,
             experiment_changes=experiment_changes,
@@ -286,6 +293,7 @@ def _run_experiment_worker_async(
             idx = DEFAULT_STAGES.index(restart_from)
         except ValueError:
             idx = 0
+        disabled_set = set(disabled)
         for name in DEFAULT_STAGES[idx:]:
             state.completed_stages.pop(name, None)
         state.current_stage = restart_from
@@ -298,7 +306,9 @@ def _run_experiment_worker_async(
             "Startup restart: from %s, description (len=%d)",
             restart_from, len(state.experiment_changes),
         )
-        stages_to_run = DEFAULT_STAGES[idx:]
+        stages_to_run = [n for n in DEFAULT_STAGES[idx:] if n not in disabled_set]
+        state.stages = stages_to_run
+        state.save(workdir)
         stages = [STAGE_MAP[n]() for n in stages_to_run]
         pipeline = ResearchPipeline(stages=stages)
         await pipeline.run(ctx)
@@ -1231,6 +1241,45 @@ async def async_main() -> None:
                     )
                     logger.info("Restart requested via /restart, exiting with code %s", RESTART_EXIT_CODE)
                     sys.exit(RESTART_EXIT_CODE)
+
+                stage_to_disable = parse_disable_stage_command(text)
+                if stage_to_disable is not None:
+                    stage_lower = stage_to_disable.strip().lower()
+                    if stage_lower not in ALL_STAGES:
+                        send_telegram_reply(
+                            token,
+                            chat_id,
+                            f"Unknown stage: {stage_to_disable!r}. Use /list_stages to see valid stages.",
+                            reply_to_message_id=message_id,
+                        )
+                    else:
+                        bot_state = _load_bot_state_full(workdir)
+                        disabled = list(bot_state.get("disabled_stages") or [])
+                        if stage_lower not in disabled:
+                            disabled.append(stage_lower)
+                            _save_bot_state(workdir, disabled_stages=disabled)
+                        send_telegram_reply(
+                            token,
+                            chat_id,
+                            f"Stage '{stage_lower}' disabled. It will be skipped on the next pipeline run.",
+                            reply_to_message_id=message_id,
+                        )
+                    continue
+
+                if parse_list_stages_command(text):
+                    bot_state = _load_bot_state_full(workdir)
+                    disabled_set = set(bot_state.get("disabled_stages") or [])
+                    lines = ["Pipeline stages (* = disabled):"]
+                    for name in ALL_STAGES:
+                        mark = " (*)" if name in disabled_set else ""
+                        lines.append(f"  {name}{mark}")
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        "\n".join(lines),
+                        reply_to_message_id=message_id,
+                    )
+                    continue
 
                 if parse_s3_backup_command(text):
                     state = _ensure_state_for_slug(workdir, current_experiment_slug)
