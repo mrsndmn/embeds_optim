@@ -87,6 +87,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
     elif optimized_params == "embeddings_linear_projection":
         low_dim = training_args.embedding_low_dim
         proj_init = getattr(training_args, "embedding_linear_proj_init", "default")
+        use_bias = getattr(training_args, "embedding_linear_projection_bias", True)
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -98,6 +99,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             embedding_low_dim=low_dim,
             hidden_size=config.hidden_size,
             padding_idx=config.pad_token_id,
+            bias=use_bias,
         )
 
         # Apply custom initialisation to the linear projection layer
@@ -142,6 +144,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # low_dim_embed and high_dim_embed: normal(mean=0, std=1/sqrt(hidden_size)).
         # linear: default kaiming-uniform init (PyTorch default — no override).
         low_dim = training_args.embedding_low_dim
+        use_bias = getattr(training_args, "embedding_linear_projection_bias", True)
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -153,6 +156,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             embedding_low_dim=low_dim,
             hidden_size=config.hidden_size,
             padding_idx=config.pad_token_id,
+            bias=use_bias,
         )
 
         # Untie lm_head BEFORE reinitialising high_dim_embed, because high_dim_embed
@@ -182,6 +186,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # low_dim_embed and high_dim_embed: normal(mean=0, std=1/sqrt(hidden_size)).
         # linear: default kaiming-uniform init (PyTorch default — no override).
         low_dim = training_args.embedding_low_dim
+        use_bias = getattr(training_args, "embedding_linear_projection_bias", True)
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -193,6 +198,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             embedding_low_dim=low_dim,
             hidden_size=config.hidden_size,
             padding_idx=config.pad_token_id,
+            bias=use_bias,
         )
 
         # Untie lm_head BEFORE reinitialising high_dim_embed, because high_dim_embed
@@ -231,6 +237,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # high_dim_embed: keep pretrained weights (frozen).
         low_dim = training_args.embedding_low_dim
         lp_embed_std = config.initializer_range
+        use_bias = getattr(training_args, "embedding_linear_projection_bias", True)
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -242,6 +249,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             embedding_low_dim=low_dim,
             hidden_size=config.hidden_size,
             padding_idx=config.pad_token_id,
+            bias=use_bias,
         )
 
         model.model.embed_tokens = composite
@@ -272,6 +280,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # lm_head: keep pretrained weights (trainable).
         low_dim = training_args.embedding_low_dim
         lp_embed_std = config.initializer_range
+        use_bias = getattr(training_args, "embedding_linear_projection_bias", True)
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -283,6 +292,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             embedding_low_dim=low_dim,
             hidden_size=config.hidden_size,
             padding_idx=config.pad_token_id,
+            bias=use_bias,
         )
 
         model.model.embed_tokens = composite
@@ -339,6 +349,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
         # scale ensures linear's second moment builds correctly from step 1.
         low_dim = training_args.embedding_low_dim
         lp_embed_std = config.initializer_range  # matches scale of new Russian token rows in high_dim_embed
+        use_bias = getattr(training_args, "embedding_linear_projection_bias", True)
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -350,6 +361,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             embedding_low_dim=low_dim,
             hidden_size=config.hidden_size,
             padding_idx=config.pad_token_id,
+            bias=use_bias,
         )
 
         model.model.embed_tokens = composite
@@ -377,6 +389,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
 
         low_dim = training_args.embedding_low_dim
         lp_embed_std = config.initializer_range  # matches scale of new Russian token rows in high_dim_embed
+        use_bias = getattr(training_args, "embedding_linear_projection_bias", True)
 
         config.use_embedding_linear_projection = True
         config.embedding_low_dim = low_dim
@@ -388,6 +401,7 @@ def build_model_tokenizer(training_args: MyTrainingArguments):
             embedding_low_dim=low_dim,
             hidden_size=config.hidden_size,
             padding_idx=config.pad_token_id,
+            bias=use_bias,
         )
 
         model.model.embed_tokens = composite

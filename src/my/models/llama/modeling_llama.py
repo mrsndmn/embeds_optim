@@ -61,6 +61,7 @@ class LlamaLinearProjectionEmbedding(nn.Module):
         embedding_low_dim: int,
         hidden_size: int,
         padding_idx: int | None,
+        bias: bool = True,
     ):
         super().__init__()
         self.high_dim_embed = (
@@ -71,7 +72,7 @@ class LlamaLinearProjectionEmbedding(nn.Module):
         self.low_dim_embed = nn.Embedding(
             vocab_size, embedding_low_dim, padding_idx=padding_idx
         )
-        self.linear = nn.Linear(embedding_low_dim, hidden_size)
+        self.linear = nn.Linear(embedding_low_dim, hidden_size, bias=bias)
 
     def forward(self, input_ids: torch.LongTensor) -> torch.Tensor:
         high = self.high_dim_embed(input_ids)

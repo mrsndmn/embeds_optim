@@ -120,3 +120,13 @@ class MyTrainingArguments(TrainingArguments):
             )
         },
     )
+    embedding_linear_projection_bias: bool = field(
+        default=True,
+        metadata={
+            "help": (
+                "Whether to use bias in the linear projection layer. "
+                "Only applies when using linear projection embeddings. "
+                "Set to False to disable bias."
+            )
+        },
+    )

@@ -373,57 +373,96 @@ def selective_embeddings_weight_decay_experiments() -> list[dict]:
 def ru_vocab_experiments() -> list[dict]:
     """Russian vocabulary adaptation jobs for extended-vocab Llama 1B checkpoints.
 
-    Full unfreeze experiments on ru-giga vocab checkpoint:
-    1. Full unfreeze with linear projection (low_dim=2048)
-    2. Full unfreeze without linear projection (like original Llama)
-    3. LoRA (r=256, rsLoRA) with linear projection (low_dim=2048)
+    New experiments with lower learning rate (1e-4) and no bias in linear projection:
+    - ru-giga and ru-tpro tokenizers
+    - Embeddings-only training (with and without linear projection low_dim=2048)
+    - Full model unfreeze (with and without linear projection low_dim=2048)
+    - All variants disable bias in embeddings linear projection
+    - Learning rate: 1e-4
     """
     experiment_group = "ru-vocab"
-    experiment_slug = "ru_vocab_full_unfreeze"
+    experiment_slug = "ru_vocab_lr1e4_nobias"
     num_gpus = 4
     instance_type = "a100.4gpu"
-    per_device_train_batch_size = 2  # Reduced for full unfreeze (3B-like recommendation)
-    gradient_accumulation_steps = 16  # Increased to maintain total_batch_size=128 (2*4*16=128)
+    per_device_train_batch_size = 8  # For embeddings-only
+    gradient_accumulation_steps = 4  # total_batch_size = 8*4*4 = 128
     max_sequence_length = 2048
     max_steps = 5000
     warmup_steps = 500
     save_steps = 2000
     limit_dataset_items = 0
     dataset = "fineweb_edu_translated_ru"
-    learning_rate = 3e-4
+    learning_rate = 1e-4
     weight_decay = 0.01
-    model_checkpoint = "artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0"
-    model_slug = "Llama-3.2-ru-giga-1B"
 
-    variants = [
-        (
-            "ft_ru_giga_full_unfreeze_lp_2048",
-            "Llama 1B ru-giga, full unfreeze + linear projection (2048), 131k-tok",
-            "full_unfreeze_with_linear_projection",
-            ["--embedding_low_dim 2048"],
-        ),
-        (
-            "ft_ru_giga_full_unfreeze",
-            "Llama 1B ru-giga, full unfreeze (no projection), 131k-tok",
-            "full",
-            [],
-        ),
-        (
-            "ft_ru_giga_lora_r256_lp_2048",
-            "Llama 1B ru-giga, LoRA (r=256, rsLoRA) + linear projection (2048), 131k-tok",
-            "lora_with_linear_projection",
-            ["--embedding_low_dim 2048"],
-        ),
+    # Define base checkpoints for both tokenizers
+    checkpoints = [
+        ("artifacts/experiments/original_models/Llama-3.2-ru-giga-1B/checkpoint-0", "Llama-3.2-ru-giga-1B"),
+        ("artifacts/experiments/original_models/Llama-3.2-ru-tpro-1B/checkpoint-0", "Llama-3.2-ru-tpro-1B"),
     ]
 
+    variants = []
+
+    for model_checkpoint, model_slug in checkpoints:
+        tokenizer_name = "ru-giga" if "ru-giga" in model_slug else "ru-tpro"
+
+        # Embeddings-only training WITHOUT linear projection
+        variants.append((
+            f"ft_{tokenizer_name}_emb_lmhead_lr1e4",
+            f"Llama 1B {tokenizer_name}, embeddings+lm_head, lr=1e-4, 128k-tok",
+            "embeddings_lm_head",
+            model_checkpoint,
+            model_slug,
+            per_device_train_batch_size,
+            gradient_accumulation_steps,
+            [],
+        ))
+
+        # Embeddings-only training WITH linear projection (low_dim=2048, no bias)
+        variants.append((
+            f"ft_{tokenizer_name}_emb_lp2048_nobias_lr1e4",
+            f"Llama 1B {tokenizer_name}, embeddings+lm_head + LP(2048, no bias), lr=1e-4, 128k-tok",
+            "embeddings_linear_projection_pretrained_lm_head",
+            model_checkpoint,
+            model_slug,
+            per_device_train_batch_size,
+            gradient_accumulation_steps,
+            ["--embedding_low_dim 2048", "--embedding_linear_projection_bias false"],
+        ))
+
+        # Full model unfreeze WITHOUT linear projection
+        # Use smaller batch size for full unfreeze
+        variants.append((
+            f"ft_{tokenizer_name}_full_lr1e4",
+            f"Llama 1B {tokenizer_name}, full unfreeze, lr=1e-4, 128k-tok",
+            "full",
+            model_checkpoint,
+            model_slug,
+            2,  # smaller batch size for full unfreeze
+            16,  # gradient_accumulation_steps = 16 to maintain total_batch_size=128
+            [],
+        ))
+
+        # Full model unfreeze WITH linear projection (low_dim=2048, no bias)
+        variants.append((
+            f"ft_{tokenizer_name}_full_lp2048_nobias_lr1e4",
+            f"Llama 1B {tokenizer_name}, full unfreeze + LP(2048, no bias), lr=1e-4, 128k-tok",
+            "full_unfreeze_with_linear_projection",
+            model_checkpoint,
+            model_slug,
+            2,  # smaller batch size for full unfreeze
+            16,  # gradient_accumulation_steps = 16 to maintain total_batch_size=128
+            ["--embedding_low_dim 2048", "--embedding_linear_projection_bias false"],
+        ))
+
     configs = []
-    for description_short, description, opt_params, extra_args in variants:
+    for description_short, description, opt_params, model_checkpoint, model_slug, batch_size, grad_accum, extra_args in variants:
         args_parts = [
             f"--model_checkpoint {model_checkpoint}",
             f"--dataset {dataset}",
             f"--limit_dataset_items {limit_dataset_items}",
-            f"--gradient_accumulation_steps {gradient_accumulation_steps}",
-            f"--per_device_train_batch_size {per_device_train_batch_size}",
+            f"--gradient_accumulation_steps {grad_accum}",
+            f"--per_device_train_batch_size {batch_size}",
             f"--max_sequence_length {max_sequence_length}",
             f"--max_steps {max_steps}",
             f"--warmup_steps {warmup_steps}",
@@ -442,7 +481,7 @@ def ru_vocab_experiments() -> list[dict]:
         configs.append({
             "args": args_for_hash,
             "output_dir": output_dir,
-            "description": f"{description} ({model_slug})",
+            "description": f"{description}",
             "cmd_hash": cmd_hash,
             "instance_type": instance_type,
             "experiment_slug": experiment_slug,
