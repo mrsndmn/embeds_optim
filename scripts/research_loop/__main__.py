@@ -564,9 +564,16 @@ def _format_status(
     experiment_slug: str,
     profile: str,
 ) -> str:
-    """Build /status message: active tasks, stage progress, q state, git info."""
+    """Build /status message as HTML: active tasks, stage progress, q state, git info."""
     lines: List[str] = []
     state_for_backup = PipelineState.load(workdir)
+
+    def _row(label: str, value: str, code_value: bool = True) -> str:
+        v = _escape_html(value)
+        if code_value:
+            v = f"<code>{v}</code>"
+        return f"<b>{label}</b> {v}"
+
     if experiment_proc is not None and experiment_proc.is_alive():
         state = state_for_backup
         if state is not None:
@@ -578,38 +585,32 @@ def _format_status(
                     total_sec = int(delta.total_seconds())
                     h, r = divmod(total_sec, 3600)
                     m, s = divmod(r, 60)
-                    elapsed = f", elapsed {h}h {m}m {s}s"
+                    elapsed = f", {h}h {m}m {s}s"
                 except Exception:
                     pass
             stage_name = state.current_stage or "—"
             lines.append(
-                f"Pipeline: running (stage: {stage_name}, "
-                f"attempt {state.current_attempt}{elapsed})"
+                _row("Pipeline", "running", code_value=False)
+                + f" · stage <code>{_escape_html(stage_name)}</code>"
+                + f" · attempt {state.current_attempt}{elapsed}"
             )
-            lines.append("Task: /experiment_changes")
-            lines.append(f"Current stage: {stage_name}")
-            lines.append(f"Experiment: {state.experiment_slug}")
+            lines.append(_row("Experiment", state.experiment_slug))
             if state.experiment_changes:
                 changes = state.experiment_changes.strip()
-                if len(changes) > 350:
-                    changes = changes[:347] + "..."
-                lines.append(f"Experiment changes: {changes}")
+                if len(changes) > 300:
+                    changes = changes[:297] + "..."
+                lines.append(_row("Changes", changes, code_value=False))
             else:
-                lines.append("Experiment changes: —")
+                lines.append(_row("Changes", "—", code_value=False))
         else:
-            lines.append("Pipeline: running")
-            lines.append("Task: /experiment_changes")
-            lines.append("Current stage: —")
-            lines.append(f"Experiment: {experiment_slug}")
+            lines.append(_row("Pipeline", "running", code_value=False))
+            lines.append(_row("Experiment", experiment_slug))
     else:
-        lines.append("Pipeline: idle")
-        lines.append("Task: —")
-        lines.append("Current stage: —")
-        lines.append(f"Experiment: {experiment_slug}")
-    if state_for_backup is not None:
-        lines.append(f"Claude model: {state_for_backup.claude_model}")
-    else:
-        lines.append("Claude model: sonnet (default)")
+        lines.append(_row("Pipeline", "idle", code_value=False))
+        lines.append(_row("Experiment", experiment_slug))
+
+    claude = state_for_backup.claude_model if state_for_backup else "sonnet (default)"
+    lines.append(_row("Claude", claude))
 
     def _iter_string_values(data: Any) -> List[str]:
         out: List[str] = []
@@ -677,47 +678,47 @@ def _format_status(
     if state_for_backup is not None:
         training_job_names = _collect_training_job_names(state_for_backup)
         if training_job_names:
+            lines.append("")
+            lines.append(f"<b>Training jobs</b> ({len(training_job_names)} tracked)")
             tracker = JobTracker(profile=profile)
-            lines.append(f"Training jobs: {len(training_job_names)} tracked")
             for job_name in training_job_names:
                 try:
                     info = tracker.get_status(job_name)
                     raw_status = str(info.get("status", "unknown"))
                 except Exception as exc:
-                    lines.append(f"  {job_name}: status unknown ({exc})")
+                    lines.append(f"  · <code>{_escape_html(job_name)}</code> unknown ({_escape_html(str(exc))})")
                     continue
-
+                j = _escape_html(job_name)
                 if raw_status in FINAL_JOB_STATUSES:
-                    lines.append(f"  {job_name}: finished ({raw_status})")
-                    continue
+                    lines.append(f"  · <code>{j}</code> done ({_escape_html(raw_status)})")
+                else:
+                    prefix = _extract_master_host_prefix(info)
+                    eta = "unknown"
+                    if prefix:
+                        payload = _read_run_jobs_metric(prefix)
+                        if payload is not None:
+                            eta = _eta_from_payload(payload)
+                    lines.append(f"  · <code>{j}</code> {_escape_html(raw_status)} · eta {_escape_html(eta)}")
 
-                prefix = _extract_master_host_prefix(info)
-                eta = "unknown"
-                if prefix:
-                    payload = _read_run_jobs_metric(prefix)
-                    if payload is not None:
-                        eta = _eta_from_payload(payload)
-                lines.append(f"  {job_name}: in progress ({raw_status}), eta {eta}")
+    lines.append("")
+    q_label = "Q handler"
+    q_val = "running" if (q_proc is not None and q_proc.is_alive()) else "idle"
+    lines.append(_row(q_label, q_val, code_value=False))
 
-    if q_proc is not None and q_proc.is_alive():
-        lines.append("Q handler: running")
-    else:
-        lines.append("Q handler: idle")
     if state_for_backup is not None:
         running_backups = _collect_running_s3_backups(state_for_backup)
         if running_backups:
-            lines.append(f"S3 backup: running ({len(running_backups)})")
+            lines.append(_row("S3 backup", f"running ({len(running_backups)})", code_value=False))
             for item in running_backups:
-                lines.append(
-                    f"  pid={item.get('pid')} target={item.get('s3_uri', '—')}"
-                )
-                lines.append(
-                    f"  cmd: {item.get('command', '—')}"
-                )
+                pid = item.get("pid", "—")
+                uri = _escape_html(str(item.get("s3_uri", "—")))
+                lines.append(f"  · pid <code>{pid}</code> {uri}")
         else:
-            lines.append("S3 backup: idle")
+            lines.append(_row("S3 backup", "idle", code_value=False))
     else:
-        lines.append("S3 backup: idle")
+        lines.append(_row("S3 backup", "idle", code_value=False))
+
+    lines.append("")
     try:
         rev = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -729,9 +730,9 @@ def _format_status(
             cwd=workdir,
             text=True,
         ).strip()
-        lines.append(f"Git: {rev} (branch: {branch})")
+        lines.append(f"<b>Git</b> <code>{_escape_html(rev)}</code> (branch: <code>{_escape_html(branch)}</code>)")
     except Exception:
-        lines.append("Git: —")
+        lines.append(_row("Git", "—", code_value=False))
     return "\n".join(lines)
 
 
@@ -1183,7 +1184,7 @@ async def async_main() -> None:
                     status_text = _format_status(
                         workdir, experiment_proc, q_proc, current_experiment_slug, args.profile,
                     )
-                    send_telegram_reply(
+                    send_telegram_reply_html(
                         token, chat_id, status_text,
                         reply_to_message_id=message_id,
                     )
