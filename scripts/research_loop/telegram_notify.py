@@ -817,11 +817,16 @@ def parse_restart_command(text: str) -> bool:
 
 
 def parse_experiment_command(text: str) -> Optional[str]:
-    """If text is /experiment <slug>, return the slug; else None."""
+    """If text is /experiment <slug>, return the slug; else None.
+    Does not match /experiment_list or /experiment_changes (requires word boundary after /experiment)."""
     t = text.strip()
     if not t.startswith(CMD_EXPERIMENT):
         return None
-    rest = t[len(CMD_EXPERIMENT) :].strip()
+    rest = t[len(CMD_EXPERIMENT) :]
+    # Require end of string or space after /experiment so /experiment_list and /experiment_changes don't match
+    if rest.startswith("_"):
+        return None
+    rest = rest.strip()
     return rest if rest else None
 
 
