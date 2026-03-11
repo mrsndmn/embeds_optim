@@ -261,11 +261,12 @@ def _build_options(
     workdir: str,
     python_executable: str,
     system_prompt: str,
+    model: str = "sonnet",
 ) -> ClaudeAgentOptions:
     """Build agent options shared by both one-shot and multi-turn modes."""
     return ClaudeAgentOptions(
         system_prompt=system_prompt,
-        model="sonnet",
+        model=model,
         allowed_tools=[
             "Bash", "Read", "Write", "Edit", "Grep", "Glob",
             # "mcp__mls_job__get_job_status",
@@ -454,11 +455,13 @@ class AgentHelper:
         workdir: str,
         python_executable: str,
         experiment_changes: str = "",
+        model: str = "sonnet",
     ):
         self._log = logging.getLogger("agent")
         self.workdir = workdir
         self.python_executable = python_executable
         self.experiment_changes = experiment_changes
+        self._model = model
         self._active_client: Optional[ClaudeSDKClient] = None
         self._session_turn_count = 0  # for Langfuse per-message spans
 
@@ -507,6 +510,7 @@ class AgentHelper:
         options = _build_options(
             self.workdir, self.python_executable,
             system_prompt,
+            model=self._model,
         )
         self._log.info("Invoking one-shot agent…")
         self._log.debug("Prompt:\n%s", prompt[:500])
@@ -527,7 +531,7 @@ class AgentHelper:
             lf.start_as_current_observation(
                 as_type="generation",
                 name="claude-query",
-                model="sonnet",
+                model=self._model,
                 input=prompt,
             )
             if lf else nullcontext()
@@ -655,6 +659,7 @@ class AgentHelper:
         options = _build_options(
             self.workdir, self.python_executable,
             self._system_prompt(full_context),
+            model=self._model,
         )
         self._log.info("Opening multi-turn session…")
         lf = _langfuse()
@@ -832,7 +837,7 @@ class AgentHelper:
                     name="claude-turn",
                     as_type="generation",
                     input=prompt[:2000],
-                    model="sonnet",
+                    model=self._model,
                     metadata={"turn": turn_index},
                 )
                 gen_span.update(

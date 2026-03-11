@@ -35,6 +35,7 @@ from .base import (
     PipelineState,
     PipelineStage,
     StageStatus,
+    list_experiment_plans,
     setup_logging,
 )
 from .job_tracker import JobTracker
@@ -44,11 +45,15 @@ from .telegram_notify import (
     get_updates,
     HELP_MESSAGE,
     parse_experiment_changes_command,
+    parse_experiment_command,
+    parse_experiment_list_command,
     parse_help_command,
     parse_kill_command,
     parse_kill_q_command,
     parse_kill_s3_bakup_command,
+    parse_model_command,
     parse_q_command,
+    parse_restart_command,
     parse_s3_backup_command,
     parse_s3_backup_list_command,
     parse_status_command,
@@ -69,6 +74,35 @@ from .stages import (
 )
 
 logger = logging.getLogger("pipeline")
+
+# Exit code when /restart is requested; run under a supervisor that restarts on this code
+RESTART_EXIT_CODE = 77
+
+BOT_STATE_FILENAME = "artifacts/research_loop_bot_state.json"
+
+
+def _load_bot_state(workdir: str) -> Optional[str]:
+    """Load current_experiment_slug from bot state file. Returns None if missing or invalid."""
+    path = Path(workdir) / BOT_STATE_FILENAME
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        slug = data.get("current_experiment_slug")
+        return str(slug).strip() if slug else None
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+
+
+def _save_bot_state(workdir: str, current_experiment_slug: str) -> None:
+    """Persist current_experiment_slug to bot state file."""
+    path = Path(workdir) / BOT_STATE_FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"current_experiment_slug": current_experiment_slug}, indent=2),
+        encoding="utf-8",
+    )
+
 
 # ---------------------------------------------------------------------------
 # Full pipeline = all stages in order
@@ -125,6 +159,7 @@ def _run_experiment_worker_async(
     telegram_token: str,
     telegram_chat_id: str,
     resume_from_state: bool = False,
+    claude_model: str = "sonnet",
 ) -> None:
     """Async entry point for the experiment worker (run inside new process).
 
@@ -143,6 +178,7 @@ def _run_experiment_worker_async(
                 experiment_changes=experiment_changes,
                 experiment_goal=experiment_goal or "",
                 stages=[s.name for s in resolve_stages(DEFAULT_STAGES, skip=[], start_from=None)],
+                claude_model=claude_model,
             )
         else:
             if experiment_changes:
@@ -166,6 +202,7 @@ def _run_experiment_worker_async(
             experiment_changes=experiment_changes,
             experiment_goal=experiment_goal or "",
             stages=[s.name for s in stages_resolved],
+            claude_model=claude_model,
         )
         state.save(workdir)
 
@@ -184,6 +221,7 @@ def _run_experiment_worker_async(
         workdir=workdir,
         python_executable=python_executable,
         experiment_changes=ctx.experiment_changes,
+        model=state.claude_model,
     )
     ctx.state = state
     ctx.current_experiment_slug = state.experiment_slug
@@ -262,6 +300,7 @@ def run_experiment_worker(
     telegram_token: str,
     telegram_chat_id: str,
     resume_from_state: bool = False,
+    claude_model: str = "sonnet",
 ) -> None:
     """Process entry point: run the pipeline in a child process (picklable)."""
     try:
@@ -279,6 +318,7 @@ def run_experiment_worker(
             telegram_token=telegram_token or "",
             telegram_chat_id=telegram_chat_id or "",
             resume_from_state=resume_from_state,
+            claude_model=claude_model,
         )
     except Exception as e:
         logger = logging.getLogger("pipeline")
@@ -293,6 +333,7 @@ def run_q_worker(
     message_id: int,
     telegram_token: str,
     telegram_chat_id: str,
+    claude_model: str = "sonnet",
 ) -> None:
     """Process entry point: answer /q and send reply (picklable)."""
     setup_logging(verbose=True)
@@ -305,6 +346,7 @@ def run_q_worker(
         workdir=workdir,
         python_executable=python_executable,
         experiment_changes="",
+        model=claude_model,
     )
     try:
         response = asyncio.run(
@@ -562,6 +604,10 @@ def _format_status(
         lines.append("Task: —")
         lines.append("Current stage: —")
         lines.append(f"Experiment: {experiment_slug}")
+    if state_for_backup is not None:
+        lines.append(f"Claude model: {state_for_backup.claude_model}")
+    else:
+        lines.append("Claude model: sonnet (default)")
 
     def _iter_string_values(data: Any) -> List[str]:
         out: List[str] = []
@@ -768,6 +814,10 @@ def build_args() -> argparse.Namespace:
             "Exits after the debug session (no pipeline stages run)."
         ),
     )
+    parser.add_argument(
+        "--model", default="sonnet", choices=("opus", "sonnet"),
+        help="Claude model for the code agent (default: sonnet). Used in --debug-job mode.",
+    )
 
     # State / resume
     parser.add_argument(
@@ -834,6 +884,7 @@ async def run_debug_job(args: argparse.Namespace) -> None:
         workdir=workdir,
         python_executable=python_executable,
         experiment_changes=ctx.experiment_changes,
+        model=args.model,
     )
 
     try:
@@ -942,6 +993,7 @@ async def async_main() -> None:
             workdir=workdir,
             python_executable=python_executable,
             experiment_changes=ctx.experiment_changes,
+            model=state.claude_model,
         )
         ctx.state = state
         ctx.current_experiment_slug = state.experiment_slug
@@ -964,12 +1016,16 @@ async def async_main() -> None:
         experiment_proc: Optional[multiprocessing.Process] = None
         q_proc: Optional[multiprocessing.Process] = None
 
+        current_experiment_slug = _load_bot_state(workdir) or args.experiment_slug
+        _save_bot_state(workdir, current_experiment_slug)
+        logger.info("Current experiment: %s", current_experiment_slug)
+
         # If state file indicates pipeline was in progress (e.g. bot restarted), resume it
         startup_state = PipelineState.load(workdir)
         if (
             startup_state is not None
             and _state_indicates_in_progress(startup_state)
-            and startup_state.experiment_slug == args.experiment_slug
+            and startup_state.experiment_slug == current_experiment_slug
         ):
             logger.info(
                 "Resuming in-progress pipeline on startup: experiment=%s current_stage=%s",
@@ -993,6 +1049,7 @@ async def async_main() -> None:
                     token,
                     chat_id,
                     True,  # resume_from_state
+                    startup_state.claude_model,
                 ),
             )
             experiment_proc.start()
@@ -1013,7 +1070,7 @@ async def async_main() -> None:
             now = time.monotonic()
             if now >= next_backup_check_at:
                 state = PipelineState.load(workdir)
-                if state is not None and state.experiment_slug == args.experiment_slug and state.s3_backups:
+                if state is not None and state.experiment_slug == current_experiment_slug and state.s3_backups:
                     finished = _pop_finished_s3_backups(state)
                     if finished:
                         state.save(workdir)
@@ -1036,6 +1093,52 @@ async def async_main() -> None:
                 if parse_help_command(text):
                     send_telegram_reply(
                         token, chat_id, HELP_MESSAGE.strip(),
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                experiment_slug_arg = parse_experiment_command(text)
+                if experiment_slug_arg is not None:
+                    current_experiment_slug = experiment_slug_arg
+                    _save_bot_state(workdir, current_experiment_slug)
+                    slugs = list_experiment_plans(workdir)
+                    note = " (no experiments/*.md yet)" if current_experiment_slug not in slugs else ""
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        f"Current experiment set to `{current_experiment_slug}`.{note}",
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                if parse_experiment_list_command(text):
+                    slugs = list_experiment_plans(workdir)
+                    if not slugs:
+                        msg = "No experiments found (no experiments/*.md files, or only example_exp)."
+                    else:
+                        lines = [f"Experiments ({len(slugs)}):"]
+                        for s in slugs:
+                            mark = " ← current" if s == current_experiment_slug else ""
+                            lines.append(f"  • {s}{mark}")
+                        msg = "\n".join(lines)
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        msg,
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
+                model_choice = parse_model_command(text)
+                if model_choice is not None:
+                    state = _ensure_state_for_slug(workdir, current_experiment_slug)
+                    state.claude_model = model_choice
+                    state.save(workdir)
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        f"Claude code agent model set to `{model_choice}`. "
+                        "Next pipeline run and /q will use it.",
                         reply_to_message_id=message_id,
                     )
                     continue
@@ -1076,7 +1179,7 @@ async def async_main() -> None:
 
                 if parse_status_command(text):
                     status_text = _format_status(
-                        workdir, experiment_proc, q_proc, args.experiment_slug, args.profile,
+                        workdir, experiment_proc, q_proc, current_experiment_slug, args.profile,
                     )
                     send_telegram_reply(
                         token, chat_id, status_text,
@@ -1084,8 +1187,18 @@ async def async_main() -> None:
                     )
                     continue
 
+                if parse_restart_command(text):
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        "Restarting… (supervisor will start the bot again).",
+                        reply_to_message_id=message_id,
+                    )
+                    logger.info("Restart requested via /restart, exiting with code %s", RESTART_EXIT_CODE)
+                    sys.exit(RESTART_EXIT_CODE)
+
                 if parse_s3_backup_command(text):
-                    state = _ensure_state_for_slug(workdir, args.experiment_slug)
+                    state = _ensure_state_for_slug(workdir, current_experiment_slug)
                     running_backups = _collect_running_s3_backups(state)
                     if running_backups:
                         pids = [str(b.get("pid", "?")) for b in running_backups]
@@ -1098,7 +1211,7 @@ async def async_main() -> None:
                         )
                         continue
                     pid, cmd, s3_uri = _start_s3_backup(
-                        workdir, args.experiment_slug, python_executable
+                        workdir, current_experiment_slug, python_executable
                     )
                     s3_dir = s3_uri.rsplit("/", 1)[0] + "/"
                     state.s3_backups.append(
@@ -1124,7 +1237,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_kill_s3_bakup_command(text):
-                    state = _ensure_state_for_slug(workdir, args.experiment_slug)
+                    state = _ensure_state_for_slug(workdir, current_experiment_slug)
                     _collect_running_s3_backups(state)
                     killed, alive = _kill_s3_backups(state)
                     state.s3_backups = []
@@ -1141,7 +1254,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_s3_backup_list_command(text):
-                    ok, msg = _list_s3_backups(args.experiment_slug, python_executable)
+                    ok, msg = _list_s3_backups(current_experiment_slug, python_executable)
                     send_telegram_reply(
                         token,
                         chat_id,
@@ -1161,6 +1274,8 @@ async def async_main() -> None:
                     else:
                         set_message_reaction(token, chat_id, message_id)
                         logger.info("Received /q: %s", question[:200])
+                        _state = PipelineState.load(workdir)
+                        _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
                         q_proc = multiprocessing.Process(
                             target=run_q_worker,
                             args=(
@@ -1170,6 +1285,7 @@ async def async_main() -> None:
                                 message_id,
                                 token,
                                 chat_id,
+                                _model,
                             ),
                         )
                         q_proc.start()
@@ -1194,12 +1310,14 @@ async def async_main() -> None:
                         )
                     else:
                         update_queue = multiprocessing.Queue()
+                        _state = PipelineState.load(workdir)
+                        _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
                         experiment_proc = multiprocessing.Process(
                             target=run_experiment_worker,
                             args=(
                                 workdir,
                                 python_executable,
-                                args.experiment_slug,
+                                current_experiment_slug,
                                 desc,
                                 args.experiment_goal,
                                 args.profile,
@@ -1210,6 +1328,7 @@ async def async_main() -> None:
                                 token,
                                 chat_id,
                                 False,  # resume_from_state: new /experiment_changes
+                                _model,
                             ),
                         )
                         experiment_proc.start()

@@ -40,6 +40,14 @@ CMD_S3_BACKUP = "/s3_backup"
 CMD_KILL_S3_BAKUP = "/kill_s3_bakup"
 # List existing backups in s3
 CMD_S3_BACKUP_LIST = "/s3_backup_list"
+# Switch Claude code agent model (opus | sonnet)
+CMD_MODEL = "/model"
+# Restart the bot process (requires supervisor to take effect)
+CMD_RESTART = "/restart"
+# Set current experiment slug
+CMD_EXPERIMENT = "/experiment"
+# List experiment slugs
+CMD_EXPERIMENT_LIST = "/experiment_list"
 
 # Reaction to set on the message when /experiment_changes is received (eyes emoji)
 REACTION_EYES = "👀"
@@ -723,6 +731,40 @@ def parse_s3_backup_list_command(text: str) -> bool:
     return t == CMD_S3_BACKUP_LIST or t.startswith(CMD_S3_BACKUP_LIST + " ")
 
 
+def parse_model_command(text: str) -> Optional[str]:
+    """If text is /model opus or /model sonnet, return 'opus' or 'sonnet'; else None."""
+    t = text.strip().lower()
+    if not t.startswith(CMD_MODEL):
+        return None
+    rest = t[len(CMD_MODEL) :].strip()
+    if rest == "opus":
+        return "opus"
+    if rest == "sonnet":
+        return "sonnet"
+    return None
+
+
+def parse_restart_command(text: str) -> bool:
+    """True if text is /restart or /restart ..."""
+    t = text.strip()
+    return t == CMD_RESTART or t.startswith(CMD_RESTART + " ")
+
+
+def parse_experiment_command(text: str) -> Optional[str]:
+    """If text is /experiment <slug>, return the slug; else None."""
+    t = text.strip()
+    if not t.startswith(CMD_EXPERIMENT):
+        return None
+    rest = t[len(CMD_EXPERIMENT) :].strip()
+    return rest if rest else None
+
+
+def parse_experiment_list_command(text: str) -> bool:
+    """True if text is /experiment_list or /experiment_list ..."""
+    t = text.strip()
+    return t == CMD_EXPERIMENT_LIST or t.startswith(CMD_EXPERIMENT_LIST + " ")
+
+
 def get_telegram_admin_user_ids() -> Set[str]:
     """Return set of Telegram user IDs allowed to run commands (from TELEGRAM_ADMIN_USER_ID)."""
     raw = os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()
@@ -733,8 +775,12 @@ def get_telegram_admin_user_ids() -> Set[str]:
 
 HELP_MESSAGE = """\
 /help — show this message
+/experiment <slug> — set current experiment (for pipeline, /q, backups)
+/experiment_list — list experiment slugs (experiments/*.md)
 /experiment_changes <description> — request changes and rerun the pipeline (planning → … → analysis)
 /q <question> — ask the agent any question about the experiment report or codebase
+/model opus | sonnet — switch Claude code agent model (affects next pipeline and /q)
+/restart — exit the bot so a supervisor can restart it (run under supervisor for this to work)
 /kill — stop the /experiment_changes handler and clear its state
 /kill_q — stop the /q handler
 /status — show running agents, pipeline state, and git commit

@@ -70,6 +70,14 @@ A 9-stage autonomous pipeline that uses the Claude agent SDK to iterate on exper
 
 Entry point: `scripts/research_loop/__main__.py`
 
+**Running under a supervisor for `/restart`:** The bot supports a `/restart` command that exits with code 77 so a supervisor can restart it. Run under the provided wrapper:
+
+```bash
+./scripts/research_loop/run_supervised.sh --experiment_slug MY_EXP
+```
+
+Alternatively use systemd (`Restart=on-failure` or restart on exit code 77) or supervisord with `autorestart=true`.
+
 ### Experiment Tracking
 
 Each experiment is documented as a markdown file in `experiments/<slug>.md` with fields: Hypothesis, Setup, Code Changes, Jobs Table, Results, Conclusions.

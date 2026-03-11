@@ -132,6 +132,7 @@ class PipelineState:
     s3_backups: List[Dict[str, Any]] = field(default_factory=list)
     started_at: str = ""
     updated_at: str = ""
+    claude_model: str = "sonnet"
 
     STATE_FILENAME = "artifacts/research_loop_state.json"
 
@@ -165,6 +166,7 @@ class PipelineState:
             "s3_backups": self.s3_backups,
             "started_at": self.started_at,
             "updated_at": self.updated_at,
+            "claude_model": self.claude_model,
         }
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
@@ -196,6 +198,7 @@ class PipelineState:
             s3_backups=data.get("s3_backups", []),
             started_at=data.get("started_at", ""),
             updated_at=data.get("updated_at", ""),
+            claude_model=data.get("claude_model", "sonnet"),
         )
 
     @classmethod
