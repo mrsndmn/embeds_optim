@@ -44,6 +44,7 @@ from .telegram_notify import (
     get_telegram_admin_user_ids,
     get_updates,
     HELP_MESSAGE,
+    parse_disable_stage_command,
     parse_experiment_changes_command,
     parse_experiment_command,
     parse_experiment_list_command,
@@ -51,6 +52,7 @@ from .telegram_notify import (
     parse_kill_command,
     parse_kill_q_command,
     parse_kill_s3_bakup_command,
+    parse_list_stages_command,
     parse_model_command,
     parse_q_command,
     parse_restart_command,
@@ -85,23 +87,43 @@ BOT_STATE_FILENAME = "artifacts/research_loop_bot_state.json"
 
 def _load_bot_state(workdir: str) -> Optional[str]:
     """Load current_experiment_slug from bot state file. Returns None if missing or invalid."""
+    data = _load_bot_state_full(workdir)
+    slug = data.get("current_experiment_slug")
+    return str(slug).strip() if slug else None
+
+
+def _load_bot_state_full(workdir: str) -> dict:
+    """Load full bot state: current_experiment_slug, disabled_stages. Missing keys use defaults."""
     path = Path(workdir) / BOT_STATE_FILENAME
     if not path.exists():
-        return None
+        return {"current_experiment_slug": None, "disabled_stages": []}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         slug = data.get("current_experiment_slug")
-        return str(slug).strip() if slug else None
+        disabled = data.get("disabled_stages")
+        return {
+            "current_experiment_slug": str(slug).strip() if slug else None,
+            "disabled_stages": list(disabled) if isinstance(disabled, list) else [],
+        }
     except (OSError, json.JSONDecodeError, TypeError):
-        return None
+        return {"current_experiment_slug": None, "disabled_stages": []}
 
 
-def _save_bot_state(workdir: str, current_experiment_slug: str) -> None:
-    """Persist current_experiment_slug to bot state file."""
+def _save_bot_state(
+    workdir: str,
+    current_experiment_slug: Optional[str] = None,
+    disabled_stages: Optional[List[str]] = None,
+) -> None:
+    """Persist bot state. None for a key means keep existing value."""
     path = Path(workdir) / BOT_STATE_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
+    data = _load_bot_state_full(workdir)
+    if current_experiment_slug is not None:
+        data["current_experiment_slug"] = current_experiment_slug
+    if disabled_stages is not None:
+        data["disabled_stages"] = list(disabled_stages)
     path.write_text(
-        json.dumps({"current_experiment_slug": current_experiment_slug}, indent=2),
+        json.dumps(data, indent=2),
         encoding="utf-8",
     )
 
@@ -791,8 +813,12 @@ def build_args() -> argparse.Namespace:
     parser.add_argument(
         "--experiment_slug",
         "--experiment-slug",
-        required=True,
-        help="Experiment slug. Required for pipeline; used for experiments/<slug>.md and stages.",
+        default=None,
+        help=(
+            "Experiment slug. Required only when no saved experiment exists in bot state "
+            "(artifacts/research_loop_bot_state.json). After first run with this flag, "
+            "or after /experiment, it can be omitted."
+        ),
     )
     parser.add_argument(
         "--experiment-goal", default="",
@@ -924,17 +950,23 @@ async def async_main() -> None:
         await run_debug_job(args)
         return
 
-    if not args.experiment_slug:
-        print("error: EXPERIMENT_SLUG is required when not using --debug-job", file=sys.stderr)
-        sys.exit(1)
-
-    setup_logging(verbose=args.verbose)
-
     workdir = os.getcwd()
     workdir = workdir.replace(
         "/mnt/virtual_ai0001053-00054_SR004-nfs2/",
         "/workspace-SR004.nfs2/",
     )
+    args.experiment_slug = (args.experiment_slug or "").strip() or _load_bot_state(workdir)
+    if not args.experiment_slug:
+        print(
+            "error: No experiment set. Use --experiment_slug SLUG on first run, "
+            "or ensure artifacts/research_loop_bot_state.json exists (e.g. after /experiment).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    _save_bot_state(workdir, current_experiment_slug=args.experiment_slug)
+
+    setup_logging(verbose=args.verbose)
+
     python_executable = sys.executable
 
     logger.info("Research loop starting")
@@ -1020,7 +1052,7 @@ async def async_main() -> None:
         q_proc: Optional[multiprocessing.Process] = None
 
         current_experiment_slug = _load_bot_state(workdir) or args.experiment_slug
-        _save_bot_state(workdir, current_experiment_slug)
+        _save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
         logger.info("Current experiment: %s", current_experiment_slug)
 
         # If state file indicates pipeline was in progress (e.g. bot restarted), resume it
@@ -1103,7 +1135,7 @@ async def async_main() -> None:
                 experiment_slug_arg = parse_experiment_command(text)
                 if experiment_slug_arg is not None:
                     current_experiment_slug = experiment_slug_arg
-                    _save_bot_state(workdir, current_experiment_slug)
+                    _save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
                     slugs = list_experiment_plans(workdir)
                     note = " (no experiments/*.md yet)" if current_experiment_slug not in slugs else ""
                     send_telegram_reply(

@@ -48,6 +48,10 @@ CMD_RESTART = "/restart"
 CMD_EXPERIMENT = "/experiment"
 # List experiment slugs
 CMD_EXPERIMENT_LIST = "/experiment_list"
+# Disable a pipeline stage (skip it on next run)
+CMD_DISABLE_STAGE = "/disable_stage"
+# List all pipeline stages (disabled marked with (*))
+CMD_LIST_STAGES = "/list_stages"
 
 # Reaction to set on the message when /experiment_changes is received (eyes emoji)
 REACTION_EYES = "👀"
@@ -826,6 +830,21 @@ def parse_experiment_list_command(text: str) -> bool:
     return t == CMD_EXPERIMENT_LIST or t.startswith(CMD_EXPERIMENT_LIST + " ")
 
 
+def parse_disable_stage_command(text: str) -> Optional[str]:
+    """If text is /disable_stage <stage>, return the stage name; else None."""
+    t = text.strip()
+    if not t.startswith(CMD_DISABLE_STAGE):
+        return None
+    rest = t[len(CMD_DISABLE_STAGE) :].strip()
+    return rest if rest else None
+
+
+def parse_list_stages_command(text: str) -> bool:
+    """True if text is /list_stages or /list_stages ..."""
+    t = text.strip()
+    return t == CMD_LIST_STAGES or t.startswith(CMD_LIST_STAGES + " ")
+
+
 def get_telegram_admin_user_ids() -> Set[str]:
     """Return set of Telegram user IDs allowed to run commands (from TELEGRAM_ADMIN_USER_ID)."""
     raw = os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()
@@ -842,6 +861,8 @@ HELP_MESSAGE = """\
 /q <question> — ask the agent any question about the experiment report or codebase
 /model opus | sonnet — switch Claude code agent model (affects next pipeline and /q)
 /restart — exit the bot so a supervisor can restart it (run under supervisor for this to work)
+/disable_stage <stage> — disable a pipeline stage (skipped on next run)
+/list_stages — list all stages; disabled stages marked with (*)
 /kill — stop the /experiment_changes handler and clear its state
 /kill_q — stop the /q handler
 /status — show running agents, pipeline state, and git commit
