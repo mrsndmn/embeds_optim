@@ -641,8 +641,8 @@ def _kill_s3_backups(state: PipelineState) -> tuple[int, list[int]]:
 def _format_status(
     workdir: str,
     experiment_proc: Optional[multiprocessing.Process],
-    q_proc: Optional[multiprocessing.Process],
-    self_proc: Optional[multiprocessing.Process],
+    q_procs: List[tuple[int, multiprocessing.Process, str, int]],
+    self_procs: List[tuple[int, multiprocessing.Process, str, int]],
     experiment_slug: str,
     profile: str,
 ) -> str:
@@ -783,13 +783,23 @@ def _format_status(
                     lines.append(f"  · <code>{j}</code> {_escape_html(raw_status)} · eta {_escape_html(eta)}")
 
     lines.append("")
-    q_label = "Q handler"
-    q_val = "running" if (q_proc is not None and q_proc.is_alive()) else "idle"
-    lines.append(_row(q_label, q_val, code_value=False))
+    alive_q = [e for e in q_procs if e[1].is_alive()]
+    if alive_q:
+        lines.append(_row("Q handler", f"running ({len(alive_q)})", code_value=False))
+        for req_num, _proc, query_text, _mid in alive_q:
+            truncated = query_text[:80] + ("…" if len(query_text) > 80 else "")
+            lines.append(f"  · #{req_num} <code>{_escape_html(truncated)}</code>")
+    else:
+        lines.append(_row("Q handler", "idle", code_value=False))
 
-    self_label = "Self handler"
-    self_val = "running" if (self_proc is not None and self_proc.is_alive()) else "idle"
-    lines.append(_row(self_label, self_val, code_value=False))
+    alive_self = [e for e in self_procs if e[1].is_alive()]
+    if alive_self:
+        lines.append(_row("Self handler", f"running ({len(alive_self)})", code_value=False))
+        for req_num, _proc, query_text, _mid in alive_self:
+            truncated = query_text[:80] + ("…" if len(query_text) > 80 else "")
+            lines.append(f"  · #{req_num} <code>{_escape_html(truncated)}</code>")
+    else:
+        lines.append(_row("Self handler", "idle", code_value=False))
 
     if state_for_backup is not None:
         running_backups = _collect_running_s3_backups(state_for_backup)
@@ -1113,8 +1123,11 @@ async def async_main() -> None:
 
         update_queue: Optional[multiprocessing.Queue] = None
         experiment_proc: Optional[multiprocessing.Process] = None
-        q_proc: Optional[multiprocessing.Process] = None
-        self_proc: Optional[multiprocessing.Process] = None
+        # Parallel /q and /self support: list of (req_number, process, query_text, message_id)
+        q_procs: List[tuple[int, multiprocessing.Process, str, int]] = []
+        self_procs: List[tuple[int, multiprocessing.Process, str, int]] = []
+        q_counter = 0  # monotonically increasing request number for /q
+        self_counter = 0  # monotonically increasing request number for /self
 
         current_experiment_slug = _load_bot_state(workdir) or args.experiment_slug
         _save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
@@ -1180,12 +1193,22 @@ async def async_main() -> None:
             if experiment_proc is not None and not experiment_proc.is_alive():
                 experiment_proc.join()
                 experiment_proc = None
-            if q_proc is not None and not q_proc.is_alive():
-                q_proc.join()
-                q_proc = None
-            if self_proc is not None and not self_proc.is_alive():
-                self_proc.join()
-                self_proc = None
+            # Clean up finished /q processes
+            alive_q: List[tuple[int, multiprocessing.Process, str, int]] = []
+            for entry in q_procs:
+                if entry[1].is_alive():
+                    alive_q.append(entry)
+                else:
+                    entry[1].join()
+            q_procs = alive_q
+            # Clean up finished /self processes
+            alive_self: List[tuple[int, multiprocessing.Process, str, int]] = []
+            for entry in self_procs:
+                if entry[1].is_alive():
+                    alive_self.append(entry)
+                else:
+                    entry[1].join()
+            self_procs = alive_self
 
             now = time.monotonic()
             if now >= next_backup_check_at:
@@ -1286,31 +1309,101 @@ async def async_main() -> None:
                     )
                     continue
 
-                if parse_kill_q_command(text):
-                    if q_proc is not None and q_proc.is_alive():
-                        q_proc.terminate()
-                        q_proc.join(timeout=10)
-                        q_proc = None
-                    send_telegram_reply(
-                        token, chat_id, "Q handler killed.",
-                        reply_to_message_id=message_id,
-                    )
+                kill_q_arg = parse_kill_q_command(text)
+                if kill_q_arg is not None:
+                    alive_q_procs = [e for e in q_procs if e[1].is_alive()]
+                    if not alive_q_procs:
+                        send_telegram_reply(
+                            token, chat_id, "No /q handlers running.",
+                            reply_to_message_id=message_id,
+                        )
+                    elif isinstance(kill_q_arg, int):
+                        # Kill specific request by number
+                        target = [e for e in alive_q_procs if e[0] == kill_q_arg]
+                        if target:
+                            target[0][1].terminate()
+                            target[0][1].join(timeout=10)
+                            q_procs = [e for e in q_procs if e[0] != kill_q_arg]
+                            send_telegram_reply(
+                                token, chat_id, f"Q handler #{kill_q_arg} killed.",
+                                reply_to_message_id=message_id,
+                            )
+                        else:
+                            nums = ", ".join(f"#{e[0]}" for e in alive_q_procs)
+                            send_telegram_reply(
+                                token, chat_id,
+                                f"No /q handler #{kill_q_arg}. Running: {nums}",
+                                reply_to_message_id=message_id,
+                            )
+                    else:
+                        # kill_q_arg == "all"
+                        if len(alive_q_procs) > 1:
+                            # Require specifying number when multiple running
+                            nums = ", ".join(f"#{e[0]}" for e in alive_q_procs)
+                            send_telegram_reply(
+                                token, chat_id,
+                                f"Multiple /q running ({nums}). Specify number: /kill_q N",
+                                reply_to_message_id=message_id,
+                            )
+                        else:
+                            alive_q_procs[0][1].terminate()
+                            alive_q_procs[0][1].join(timeout=10)
+                            q_procs = [e for e in q_procs if e[0] != alive_q_procs[0][0]]
+                            send_telegram_reply(
+                                token, chat_id, f"Q handler #{alive_q_procs[0][0]} killed.",
+                                reply_to_message_id=message_id,
+                            )
                     continue
 
-                if parse_kill_self_command(text):
-                    if self_proc is not None and self_proc.is_alive():
-                        self_proc.terminate()
-                        self_proc.join(timeout=10)
-                        self_proc = None
-                    send_telegram_reply(
-                        token, chat_id, "Self handler killed.",
-                        reply_to_message_id=message_id,
-                    )
+                kill_self_arg = parse_kill_self_command(text)
+                if kill_self_arg is not None:
+                    alive_self_procs = [e for e in self_procs if e[1].is_alive()]
+                    if not alive_self_procs:
+                        send_telegram_reply(
+                            token, chat_id, "No /self handlers running.",
+                            reply_to_message_id=message_id,
+                        )
+                    elif isinstance(kill_self_arg, int):
+                        # Kill specific request by number
+                        target = [e for e in alive_self_procs if e[0] == kill_self_arg]
+                        if target:
+                            target[0][1].terminate()
+                            target[0][1].join(timeout=10)
+                            self_procs = [e for e in self_procs if e[0] != kill_self_arg]
+                            send_telegram_reply(
+                                token, chat_id, f"Self handler #{kill_self_arg} killed.",
+                                reply_to_message_id=message_id,
+                            )
+                        else:
+                            nums = ", ".join(f"#{e[0]}" for e in alive_self_procs)
+                            send_telegram_reply(
+                                token, chat_id,
+                                f"No /self handler #{kill_self_arg}. Running: {nums}",
+                                reply_to_message_id=message_id,
+                            )
+                    else:
+                        # kill_self_arg == "all"
+                        if len(alive_self_procs) > 1:
+                            # Require specifying number when multiple running
+                            nums = ", ".join(f"#{e[0]}" for e in alive_self_procs)
+                            send_telegram_reply(
+                                token, chat_id,
+                                f"Multiple /self running ({nums}). Specify number: /kill_self N",
+                                reply_to_message_id=message_id,
+                            )
+                        else:
+                            alive_self_procs[0][1].terminate()
+                            alive_self_procs[0][1].join(timeout=10)
+                            self_procs = [e for e in self_procs if e[0] != alive_self_procs[0][0]]
+                            send_telegram_reply(
+                                token, chat_id, f"Self handler #{alive_self_procs[0][0]} killed.",
+                                reply_to_message_id=message_id,
+                            )
                     continue
 
                 if parse_status_command(text):
                     status_text = _format_status(
-                        workdir, experiment_proc, q_proc, self_proc, current_experiment_slug, args.profile,
+                        workdir, experiment_proc, q_procs, self_procs, current_experiment_slug, args.profile,
                     )
                     send_telegram_reply_html(
                         token, chat_id, status_text,
@@ -1435,58 +1528,48 @@ async def async_main() -> None:
 
                 question = parse_q_command(text)
                 if question is not None:
-                    if q_proc is not None and q_proc.is_alive():
-                        send_telegram_reply(
-                            token, chat_id,
-                            "A /q is already running. Use /kill_q to stop it.",
-                            reply_to_message_id=message_id,
-                        )
-                    else:
-                        set_message_reaction(token, chat_id, message_id)
-                        logger.info("Received /q: %s", question[:200])
-                        _state = PipelineState.load(workdir)
-                        _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
-                        q_proc = multiprocessing.Process(
-                            target=run_q_worker,
-                            args=(
-                                workdir,
-                                python_executable,
-                                question,
-                                message_id,
-                                token,
-                                chat_id,
-                                _model,
-                            ),
-                        )
-                        q_proc.start()
+                    set_message_reaction(token, chat_id, message_id)
+                    q_counter += 1
+                    logger.info("Received /q #%d: %s", q_counter, question[:200])
+                    _state = PipelineState.load(workdir)
+                    _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
+                    proc = multiprocessing.Process(
+                        target=run_q_worker,
+                        args=(
+                            workdir,
+                            python_executable,
+                            question,
+                            message_id,
+                            token,
+                            chat_id,
+                            _model,
+                        ),
+                    )
+                    proc.start()
+                    q_procs.append((q_counter, proc, question, message_id))
                     continue
 
                 self_query = parse_self_command(text)
                 if self_query is not None:
-                    if self_proc is not None and self_proc.is_alive():
-                        send_telegram_reply(
-                            token, chat_id,
-                            "A /self is already running. Use /kill_self to stop it.",
-                            reply_to_message_id=message_id,
-                        )
-                    else:
-                        set_message_reaction(token, chat_id, message_id)
-                        logger.info("Received /self: %s", self_query[:200])
-                        _state = PipelineState.load(workdir)
-                        _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
-                        self_proc = multiprocessing.Process(
-                            target=run_self_worker,
-                            args=(
-                                workdir,
-                                python_executable,
-                                self_query,
-                                message_id,
-                                token,
-                                chat_id,
-                                _model,
-                            ),
-                        )
-                        self_proc.start()
+                    set_message_reaction(token, chat_id, message_id)
+                    self_counter += 1
+                    logger.info("Received /self #%d: %s", self_counter, self_query[:200])
+                    _state = PipelineState.load(workdir)
+                    _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
+                    proc = multiprocessing.Process(
+                        target=run_self_worker,
+                        args=(
+                            workdir,
+                            python_executable,
+                            self_query,
+                            message_id,
+                            token,
+                            chat_id,
+                            _model,
+                        ),
+                    )
+                    proc.start()
+                    self_procs.append((self_counter, proc, self_query, message_id))
                     continue
 
                 desc = parse_experiment_changes_command(text)

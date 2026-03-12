@@ -780,16 +780,40 @@ def parse_kill_command(text: str) -> bool:
     return t == CMD_KILL or t.startswith(CMD_KILL + " ")
 
 
-def parse_kill_q_command(text: str) -> bool:
-    """True if text is /kill_q or /kill_q ..."""
+def parse_kill_q_command(text: str) -> Optional[int | str]:
+    """Parse /kill_q [N]. Returns:
+    - "all" if /kill_q with no number
+    - int N if /kill_q N
+    - None if not a /kill_q command
+    """
     t = text.strip()
-    return t == CMD_KILL_Q or t.startswith(CMD_KILL_Q + " ")
+    if t == CMD_KILL_Q:
+        return "all"
+    if t.startswith(CMD_KILL_Q + " "):
+        rest = t[len(CMD_KILL_Q):].strip()
+        try:
+            return int(rest)
+        except ValueError:
+            return "all"
+    return None
 
 
-def parse_kill_self_command(text: str) -> bool:
-    """True if text is /kill_self or /kill_self ..."""
+def parse_kill_self_command(text: str) -> Optional[int | str]:
+    """Parse /kill_self [N]. Returns:
+    - "all" if /kill_self with no number
+    - int N if /kill_self N
+    - None if not a /kill_self command
+    """
     t = text.strip()
-    return t == CMD_KILL_SELF or t.startswith(CMD_KILL_SELF + " ")
+    if t == CMD_KILL_SELF:
+        return "all"
+    if t.startswith(CMD_KILL_SELF + " "):
+        rest = t[len(CMD_KILL_SELF):].strip()
+        try:
+            return int(rest)
+        except ValueError:
+            return "all"
+    return None
 
 
 def parse_status_command(text: str) -> bool:
@@ -888,15 +912,15 @@ HELP_MESSAGE = """\
 /experiment <slug> — set current experiment (for pipeline, /q, backups)
 /experiment_list — list experiment slugs (experiments/*.md)
 /experiment_changes <description> — request changes and rerun the pipeline (planning → … → analysis)
-/q <question> — ask the agent any question about the experiment report or codebase
-/self <query> — ask the agent to modify its own code (scripts/research_loop)
+/q <question> — ask the agent any question (supports parallel requests)
+/self <query> — ask the agent to modify its own code (supports parallel requests)
 /model opus | sonnet — switch Claude code agent model (affects next pipeline and /q)
 /restart — exit the bot so a supervisor can restart it (run under supervisor for this to work)
 /disable_stage <stage> — disable a pipeline stage (skipped on next run)
 /list_stages — list all stages; disabled stages marked with (*) (alias: /liste_stages)
 /kill — stop the /experiment_changes handler and clear its state
-/kill_q — stop the /q handler
-/kill_self — stop the /self handler
+/kill_q [N] — stop /q handler (specify N when multiple are running, or omit to kill all)
+/kill_self [N] — stop /self handler (specify N when multiple are running, or omit to kill all)
 /status — show running agents, pipeline state, and git commit
 /s3_backup — run detached backup of ./artifacts to s3
 /s3_backup_list — list existing backups in s3
