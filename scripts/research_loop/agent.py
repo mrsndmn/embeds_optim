@@ -1185,6 +1185,17 @@ Below is the experiment plan. Implement all required code changes.
    ```
 6. If any step fails, fix the code or tests and re-run. Commit fixes (including new tests).
 7. Print a short message summary: what passed, what failed, what was fixed, and which tests were added.
+
+### Response format
+
+At the end of your response, include a JSON block with your verdict:
+
+```json
+{{"verdict": "pass", "issues": []}}
+```
+
+- **verdict**: "pass" if all tests passed and no unresolved issues remain, or "fail" if there are unresolved errors
+- **issues**: array of short descriptions of any unresolved problems (empty if verdict is "pass")
 """
         try:
             response, final_output = await self.open_session(
@@ -1215,6 +1226,17 @@ Below is the experiment plan. Implement all required code changes.
    - Check implementation efficiency: avoid for loops in training code and use vectorized operations where possible.
 4. If issues are found, fix them and commit.
 5. Print a short review summary: approved / changes made / blockers.
+
+### Response format
+
+At the end of your response, include a JSON block with your verdict:
+
+```json
+{{"verdict": "pass", "issues": []}}
+```
+
+- **verdict**: "pass" if no blocking issues remain (changes approved), or "fail" if there are critical bugs or blockers
+- **issues**: array of short descriptions of any unresolved blocking problems (empty if verdict is "pass")
 """
         try:
             response, final_output = await self.open_session(
