@@ -223,6 +223,8 @@ class ResearchPipeline:
         logger.info("=" * 60)
 
         if state is not None:
+            # Archive run summary before clearing state so reflection can access it later
+            state.archive_run_summary(ctx.workdir)
             PipelineState.clear(ctx.workdir)
 
         return all_results

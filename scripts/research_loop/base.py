@@ -135,6 +135,7 @@ class PipelineState:
     claude_model: str = "sonnet"
 
     STATE_FILENAME = "artifacts/research_loop_state.json"
+    RUN_HISTORY_FILENAME = "artifacts/research_loop_run_history.json"
 
     def _path(self, workdir: str) -> Path:
         return Path(workdir) / self.STATE_FILENAME
@@ -201,6 +202,52 @@ class PipelineState:
             claude_model=data.get("claude_model", "sonnet"),
         )
 
+    def archive_run_summary(self, workdir: str) -> None:
+        """Append a summary of this completed run to the run history file.
+
+        This preserves historical run data so the reflection stage can analyze
+        past runs even when the state has been cleared.
+        """
+        history_path = Path(workdir) / self.RUN_HISTORY_FILENAME
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Load existing history
+        history = []
+        if history_path.exists():
+            try:
+                with open(history_path, encoding="utf-8") as f:
+                    history = json.load(f)
+                if not isinstance(history, list):
+                    logger.warning("Run history file is not a list; resetting history")
+                    history = []
+            except (json.JSONDecodeError, OSError) as e:
+                logger.warning("Failed to load run history from %s: %s", history_path, e)
+                history = []
+
+        # Build summary for this run
+        run_summary = {
+            "experiment_slug": self.experiment_slug,
+            "experiment_changes": self.experiment_changes,
+            "experiment_goal": self.experiment_goal,
+            "stages": self.stages,
+            "completed_stages": self.completed_stages,
+            "started_at": self.started_at,
+            "updated_at": self.updated_at,
+            "claude_model": self.claude_model,
+        }
+
+        # Append and save
+        history.append(run_summary)
+
+        # Keep only last 10 runs to prevent unbounded growth
+        if len(history) > 10:
+            history = history[-10:]
+
+        with open(history_path, "w", encoding="utf-8") as f:
+            json.dump(history, f, indent=2, ensure_ascii=False)
+
+        logger.info("Archived run summary to %s (history size: %d runs)", history_path, len(history))
+
     @classmethod
     def clear(cls, workdir: str) -> None:
         """Remove state file (and any .tmp)."""
@@ -210,6 +257,26 @@ class PipelineState:
             path.unlink()
         if tmp.exists():
             tmp.unlink()
+
+    @classmethod
+    def load_run_history(cls, workdir: str) -> List[Dict[str, Any]]:
+        """Load the run history from the persistent history file.
+
+        Returns a list of run summaries (most recent last).
+        """
+        history_path = Path(workdir) / cls.RUN_HISTORY_FILENAME
+        if not history_path.exists():
+            return []
+        try:
+            with open(history_path, encoding="utf-8") as f:
+                history = json.load(f)
+            if not isinstance(history, list):
+                logger.warning("Run history file is not a list; returning empty history")
+                return []
+            return history
+        except (json.JSONDecodeError, OSError) as e:
+            logger.warning("Failed to load run history from %s: %s", history_path, e)
+            return []
 
 
 # ---------------------------------------------------------------------------
