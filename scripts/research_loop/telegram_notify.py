@@ -57,6 +57,10 @@ CMD_DISABLE_STAGE = "/disable_stage"
 # List all pipeline stages (disabled marked with (*))
 CMD_LIST_STAGES = "/list_stages"
 CMD_LISTE_STAGES = "/liste_stages"
+# List recent MLS jobs
+CMD_JOBS_LIST = "/jobs_list"
+# Show available GPU instance types
+CMD_GPUS = "/gpus"
 
 # Reaction to set on the message when /experiment_changes is received (eyes emoji)
 REACTION_EYES = "👀"
@@ -899,6 +903,47 @@ def parse_list_stages_command(text: str) -> bool:
     )
 
 
+def parse_jobs_list_command(text: str) -> Optional[Tuple[int, str]]:
+    """Parse /jobs_list [N] [filter]. Returns (N, filter) or None if not a /jobs_list command.
+
+    N defaults to 10 if not provided.
+    filter is optional and matches as substring.
+
+    Examples:
+    - /jobs_list -> (10, "")
+    - /jobs_list 20 -> (20, "")
+    - /jobs_list 5 my_experiment -> (5, "my_experiment")
+    - /jobs_list my_experiment -> (10, "my_experiment")
+    """
+    t = text.strip()
+    if not (t == CMD_JOBS_LIST or t.startswith(CMD_JOBS_LIST + " ")):
+        return None
+
+    if t == CMD_JOBS_LIST:
+        return (10, "")
+
+    rest = t[len(CMD_JOBS_LIST):].strip()
+    if not rest:
+        return (10, "")
+
+    parts = rest.split(None, 1)
+
+    # Try to parse first part as number
+    try:
+        n = int(parts[0])
+        filter_str = parts[1] if len(parts) > 1 else ""
+        return (n, filter_str)
+    except ValueError:
+        # First part is not a number, treat entire rest as filter
+        return (10, rest)
+
+
+def parse_gpus_command(text: str) -> bool:
+    """True if text is /gpus or /gpus ..."""
+    t = text.strip()
+    return t == CMD_GPUS or t.startswith(CMD_GPUS + " ")
+
+
 def get_telegram_admin_user_ids() -> Set[str]:
     """Return set of Telegram user IDs allowed to run commands (from TELEGRAM_ADMIN_USER_ID)."""
     raw = os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()
@@ -918,6 +963,8 @@ HELP_MESSAGE = """\
 /restart — exit the bot so a supervisor can restart it (run under supervisor for this to work)
 /disable_stage <stage> — disable a pipeline stage (skipped on next run)
 /list_stages — list all stages; disabled stages marked with (*) (alias: /liste_stages)
+/jobs_list [N] [filter] — list N most recent jobs (default: 10) with optional filter
+/gpus — show available GPU instance types with availability count
 /kill — stop the /experiment_changes handler and clear its state
 /kill_q [N] — stop /q handler (specify N when multiple are running, or omit to kill all)
 /kill_self [N] — stop /self handler (specify N when multiple are running, or omit to kill all)

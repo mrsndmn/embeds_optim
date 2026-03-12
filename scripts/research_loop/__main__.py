@@ -48,6 +48,7 @@ from .telegram_notify import (
     parse_experiment_changes_command,
     parse_experiment_command,
     parse_experiment_list_command,
+    parse_gpus_command,
     parse_help_command,
     parse_jobs_list_command,
     parse_kill_command,
@@ -646,80 +647,101 @@ def _fetch_jobs_list(
 ) -> tuple[bool, str]:
     """Fetch list of recent MLS jobs and render as markdown table.
 
+    Uses the mls ``get_list_jobs`` API to fetch all jobs (no status filter),
+    then applies an optional substring filter on ``job_desc`` / ``job_name``.
+
     Returns (success, message_or_table).
     """
     try:
-        from mls.manager.job.utils import list_jobs
+        from mls.manager.job.utils import (
+            _api_call_with_retry,
+            training_job_api_from_profile,
+        )
     except ImportError:
         return False, "Error: mls library not available"
 
     try:
-        # Fetch jobs from MLS
-        jobs = list_jobs(client_profile=profile, limit=limit * 3)  # Fetch more to allow filtering
+        _client, options = training_job_api_from_profile(profile)
+        region = options["region"]
 
-        # Apply filter if provided (substring match on description or job name)
+        def client_factory():
+            return training_job_api_from_profile(profile)
+
+        # Fetch more jobs to allow room for filtering; empty status tuple = all statuses
+        fetch_limit = limit * 3 if filter_str else limit
+        response = _api_call_with_retry(
+            client_factory,
+            "get_list_jobs",
+            region,
+            None,   # allocation_name
+            (),     # status — empty tuple means all
+            fetch_limit,
+            0,      # offset
+        )
+        jobs = response.get("jobs", [])
+
+        # Apply substring filter on job_desc and job_name
         if filter_str:
-            filtered = []
             filter_lower = filter_str.lower()
-            for job in jobs:
-                desc = (job.get("description") or "").lower()
-                name = (job.get("name") or "").lower()
-                if filter_lower in desc or filter_lower in name:
-                    filtered.append(job)
-            jobs = filtered
+            jobs = [
+                j for j in jobs
+                if filter_lower in (j.get("job_desc") or "").lower()
+                or filter_lower in (j.get("job_name") or "").lower()
+            ]
 
         # Limit to requested number
         jobs = jobs[:limit]
 
         if not jobs:
-            msg = f"No jobs found"
+            msg = "No jobs found"
             if filter_str:
                 msg += f" matching filter '{filter_str}'"
             return True, msg
 
         # Build markdown table
-        lines = ["| Job Name | Status | Started | Duration | Description | GPUs |"]
-        lines.append("|----------|--------|---------|----------|-------------|------|")
+        lines = ["| Status | Started | Duration | Description | GPUs |"]
+        lines.append("|--------|---------|----------|-------------|-----:|")
 
         for job in jobs:
-            name = job.get("name", "—")
             status = job.get("status", "—")
 
-            # Start time
-            started = job.get("start_time") or job.get("created_at") or "—"
+            # Start time — prefer created_dt (ISO string from API)
+            started = job.get("created_dt") or "—"
             if started != "—":
-                # Try to format nicely (assume ISO format)
                 try:
-                    from datetime import datetime
                     dt = datetime.fromisoformat(started.replace("Z", "+00:00"))
-                    started = dt.strftime("%Y-%m-%d %H:%M")
+                    started = dt.strftime("%m-%d %H:%M")
                 except Exception:
-                    # Keep as is if parsing fails
                     if len(started) > 16:
                         started = started[:16]
 
-            # Duration
+            # Duration — API returns e.g. "6335s"; parse numeric seconds
+            raw_dur = job.get("duration") or ""
             duration = "—"
-            if job.get("duration"):
+            if raw_dur:
                 try:
-                    dur_sec = int(job["duration"])
+                    dur_sec = int(str(raw_dur).rstrip("s"))
                     h, rem = divmod(dur_sec, 3600)
                     m, s = divmod(rem, 60)
-                    duration = f"{h}h{m}m" if h > 0 else f"{m}m{s}s"
-                except Exception:
-                    duration = str(job["duration"])
+                    duration = f"{h}h{m:02d}m" if h > 0 else f"{m}m{s:02d}s"
+                except (ValueError, TypeError):
+                    duration = str(raw_dur)
 
             # Description (truncate to 80 chars)
-            desc = job.get("description", "")
+            desc = job.get("job_desc") or ""
             if len(desc) > 80:
                 desc = desc[:77] + "..."
             if not desc:
                 desc = "—"
+            # Escape pipe characters so they don't break the table
+            desc = desc.replace("|", "\\|")
 
             # GPU count
-            gpus = job.get("num_gpus") or job.get("gpus") or "—"
+            gpus = job.get("gpu_count", "—")
+            if gpus is None:
+                gpus = "—"
 
-            lines.append(f"| {name} | {status} | {started} | {duration} | {desc} | {gpus} |")
+            lines.append(f"| {status} | {started} | {duration} | {desc} | {gpus} |")
 
         table = "\n".join(lines)
         return True, table
@@ -727,6 +749,58 @@ def _fetch_jobs_list(
     except Exception as exc:
         logger.exception("Error fetching jobs list: %s", exc)
         return False, f"Error fetching jobs: {exc}"
+
+
+def _fetch_gpu_instance_types(profile: str) -> tuple[bool, str]:
+    """Fetch available GPU instance types from MLS and render as markdown table.
+
+    Returns (success, message_or_table).
+    """
+    try:
+        from mls.manager.job.utils import training_job_api_from_profile
+    except ImportError:
+        return False, "Error: mls library not available"
+
+    try:
+        api, options = training_job_api_from_profile(profile)
+        region = options["region"]
+        response = api.instance_types(region)
+        instance_types = response.get("instance_types", [])
+
+        if not instance_types:
+            return True, "No instance types available"
+
+        # Sort by GPU count (extract from name or key), then by availability (count descending)
+        def sort_key(it):
+            # Extract GPU count from key (e.g., "a100.4gpu" -> 4, "cpu.8C.32G" -> 0)
+            key = it.get("key", "")
+            gpu_match = re.search(r"(\d+)gpu", key, re.IGNORECASE)
+            gpu_count = int(gpu_match.group(1)) if gpu_match else 0
+            # Sort by: GPU count desc, then availability desc
+            return (-gpu_count, -it.get("count", 0))
+
+        instance_types.sort(key=sort_key)
+
+        # Build markdown table
+        lines = ["| Available | Instance Type | Name |"]
+        lines.append("|----------:|:--------------|:-----|")
+
+        for it in instance_types:
+            count = it.get("count", 0)
+            key = it.get("key", "—")
+            name = it.get("name", "—")
+            # Escape pipe characters in name
+            name = name.replace("|", "\\|")
+            # Color-code availability: ✅ if count > 0, ❌ otherwise
+            avail_icon = "✅" if count > 0 else "❌"
+            lines.append(f"| {avail_icon} {count} | `{key}` | {name} |")
+
+        table = "\n".join(lines)
+        return True, table
+
+    except Exception as exc:
+        logger.exception("Error fetching GPU instance types: %s", exc)
+        return False, f"Error fetching GPU instance types: {exc}"
 
 
 def _format_status(
