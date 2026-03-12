@@ -30,6 +30,7 @@ import dotenv
 from mls.manager.job.utils import FINAL_JOB_STATUSES
 
 from .agent import AgentHelper, _langfuse
+from .command_log import CommandLog, CommandTimer
 from .base import (
     PipelineContext,
     PipelineState,
@@ -372,9 +373,11 @@ def run_q_worker(
     telegram_token: str,
     telegram_chat_id: str,
     claude_model: str = "sonnet",
+    user_id: int = 0,
 ) -> None:
     """Process entry point: answer /q and send reply (picklable)."""
     setup_logging(verbose=True)
+    cmd_log = CommandLog(workdir)
     ctx = PipelineContext(
         workdir=workdir,
         python_executable=python_executable,
@@ -386,29 +389,55 @@ def run_q_worker(
         experiment_changes="",
         model=claude_model,
     )
-    try:
-        response = asyncio.run(
-            ctx.agent.answer_question(
-                question,
-                langfuse_context={"operation": "telegram_q"},
-            ),
-        )
-        send_telegram_reply_markdown(
-            telegram_token,
-            telegram_chat_id,
-            response or "(no response)",
-            reply_to_message_id=message_id,
-        )
-    except Exception as exc:
-        logging.getLogger("pipeline").exception("Q worker failed: %s", exc)
-        send_telegram_reply(
-            telegram_token,
-            telegram_chat_id,
-            f"Error: {exc!s}",
-            reply_to_message_id=message_id,
-        )
-    finally:
-        asyncio.run(ctx.agent.close_session())
+    with CommandTimer() as timer:
+        try:
+            response = asyncio.run(
+                ctx.agent.answer_question(
+                    question,
+                    langfuse_context={"operation": "telegram_q"},
+                ),
+            )
+            send_telegram_reply_markdown(
+                telegram_token,
+                telegram_chat_id,
+                response or "(no response)",
+                reply_to_message_id=message_id,
+            )
+            stats = ctx.agent.last_stats
+            cmd_log.log_agent_command(
+                command="/q",
+                raw_text=f"/q {question}",
+                message_id=message_id,
+                user_id=user_id,
+                model=claude_model,
+                started_at=timer.started_at,
+                duration_sec=timer.duration_sec,
+                tokens_input=stats.tokens_input,
+                tokens_output=stats.tokens_output,
+                cost_usd=stats.cost_usd,
+                status="ok",
+            )
+        except Exception as exc:
+            logging.getLogger("pipeline").exception("Q worker failed: %s", exc)
+            send_telegram_reply(
+                telegram_token,
+                telegram_chat_id,
+                f"Error: {exc!s}",
+                reply_to_message_id=message_id,
+            )
+            cmd_log.log_agent_command(
+                command="/q",
+                raw_text=f"/q {question}",
+                message_id=message_id,
+                user_id=user_id,
+                model=claude_model,
+                started_at=timer.started_at,
+                duration_sec=timer.duration_sec,
+                status="error",
+                error=str(exc),
+            )
+        finally:
+            asyncio.run(ctx.agent.close_session())
 
 
 def run_self_worker(
@@ -419,9 +448,11 @@ def run_self_worker(
     telegram_token: str,
     telegram_chat_id: str,
     claude_model: str = "sonnet",
+    user_id: int = 0,
 ) -> None:
     """Process entry point: handle /self command for self-modification of research_loop code (picklable)."""
     setup_logging(verbose=True)
+    cmd_log = CommandLog(workdir)
     ctx = PipelineContext(
         workdir=workdir,
         python_executable=python_executable,
@@ -433,29 +464,55 @@ def run_self_worker(
         experiment_changes="",
         model=claude_model,
     )
-    try:
-        response = asyncio.run(
-            ctx.agent.self_modify_code(
-                query,
-                langfuse_context={"operation": "telegram_self"},
-            ),
-        )
-        send_telegram_reply_markdown(
-            telegram_token,
-            telegram_chat_id,
-            response or "(no response)",
-            reply_to_message_id=message_id,
-        )
-    except Exception as exc:
-        logging.getLogger("pipeline").exception("Self worker failed: %s", exc)
-        send_telegram_reply(
-            telegram_token,
-            telegram_chat_id,
-            f"Error: {exc!s}",
-            reply_to_message_id=message_id,
-        )
-    finally:
-        asyncio.run(ctx.agent.close_session())
+    with CommandTimer() as timer:
+        try:
+            response = asyncio.run(
+                ctx.agent.self_modify_code(
+                    query,
+                    langfuse_context={"operation": "telegram_self"},
+                ),
+            )
+            send_telegram_reply_markdown(
+                telegram_token,
+                telegram_chat_id,
+                response or "(no response)",
+                reply_to_message_id=message_id,
+            )
+            stats = ctx.agent.last_stats
+            cmd_log.log_agent_command(
+                command="/self",
+                raw_text=f"/self {query}",
+                message_id=message_id,
+                user_id=user_id,
+                model=claude_model,
+                started_at=timer.started_at,
+                duration_sec=timer.duration_sec,
+                tokens_input=stats.tokens_input,
+                tokens_output=stats.tokens_output,
+                cost_usd=stats.cost_usd,
+                status="ok",
+            )
+        except Exception as exc:
+            logging.getLogger("pipeline").exception("Self worker failed: %s", exc)
+            send_telegram_reply(
+                telegram_token,
+                telegram_chat_id,
+                f"Error: {exc!s}",
+                reply_to_message_id=message_id,
+            )
+            cmd_log.log_agent_command(
+                command="/self",
+                raw_text=f"/self {query}",
+                message_id=message_id,
+                user_id=user_id,
+                model=claude_model,
+                started_at=timer.started_at,
+                duration_sec=timer.duration_sec,
+                status="error",
+                error=str(exc),
+            )
+        finally:
+            asyncio.run(ctx.agent.close_session())
 
 
 def _state_indicates_in_progress(state: PipelineState) -> bool:
@@ -1377,6 +1434,7 @@ async def async_main() -> None:
 
         # Prime offset so we only process messages sent after pipeline started
         offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
+        cmd_log = CommandLog(workdir)
         poll_timeout = 30
         backup_check_interval_sec = 1 * 60
         next_backup_check_at = time.monotonic() + backup_check_interval_sec
@@ -1425,6 +1483,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_help_command(text):
+                    cmd_log.log_simple_command("/help", text, message_id, user_id)
                     send_telegram_reply(
                         token, chat_id, HELP_MESSAGE.strip(),
                         reply_to_message_id=message_id,
@@ -1432,6 +1491,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_experiment_list_command(text):
+                    cmd_log.log_simple_command("/experiment_list", text, message_id, user_id)
                     slugs = list_experiment_plans(workdir)
                     if not slugs:
                         msg = "No experiments found (no experiments/*.md files, or only example_exp)."
@@ -1451,6 +1511,7 @@ async def async_main() -> None:
 
                 experiment_slug_arg = parse_experiment_command(text)
                 if experiment_slug_arg is not None:
+                    cmd_log.log_simple_command("/experiment", text, message_id, user_id)
                     current_experiment_slug = experiment_slug_arg
                     _save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
                     slugs = list_experiment_plans(workdir)
@@ -1465,6 +1526,7 @@ async def async_main() -> None:
 
                 model_choice = parse_model_command(text)
                 if model_choice is not None:
+                    cmd_log.log_simple_command("/model", text, message_id, user_id)
                     state = _ensure_state_for_slug(workdir, current_experiment_slug)
                     state.claude_model = model_choice
                     state.save(workdir)
@@ -1478,6 +1540,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_kill_command(text):
+                    cmd_log.log_simple_command("/kill", text, message_id, user_id)
                     if experiment_proc is not None and experiment_proc.is_alive():
                         experiment_proc.terminate()
                         experiment_proc.join(timeout=10)
@@ -1502,6 +1565,7 @@ async def async_main() -> None:
 
                 kill_q_arg = parse_kill_q_command(text)
                 if kill_q_arg is not None:
+                    cmd_log.log_simple_command("/kill_q", text, message_id, user_id)
                     alive_q_procs = [e for e in q_procs if e[1].is_alive()]
                     if not alive_q_procs:
                         send_telegram_reply(
@@ -1548,6 +1612,7 @@ async def async_main() -> None:
 
                 kill_self_arg = parse_kill_self_command(text)
                 if kill_self_arg is not None:
+                    cmd_log.log_simple_command("/kill_self", text, message_id, user_id)
                     alive_self_procs = [e for e in self_procs if e[1].is_alive()]
                     if not alive_self_procs:
                         send_telegram_reply(
@@ -1593,6 +1658,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_status_command(text):
+                    cmd_log.log_simple_command("/status", text, message_id, user_id)
                     status_text = _format_status(
                         workdir, experiment_proc, experiment_model, q_procs, self_procs, current_experiment_slug, args.profile,
                     )
@@ -1603,6 +1669,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_restart_command(text):
+                    cmd_log.log_simple_command("/restart", text, message_id, user_id)
                     send_telegram_reply(
                         token,
                         chat_id,
@@ -1614,6 +1681,7 @@ async def async_main() -> None:
 
                 stage_to_disable = parse_disable_stage_command(text)
                 if stage_to_disable is not None:
+                    cmd_log.log_simple_command("/disable_stage", text, message_id, user_id)
                     stage_lower = stage_to_disable.strip().lower()
                     if stage_lower not in ALL_STAGES:
                         send_telegram_reply(
@@ -1637,6 +1705,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_list_stages_command(text):
+                    cmd_log.log_simple_command("/list_stages", text, message_id, user_id)
                     bot_state = _load_bot_state_full(workdir)
                     disabled_set = set(bot_state.get("disabled_stages") or [])
                     lines = ["Pipeline stages (* = disabled):"]
@@ -1653,6 +1722,7 @@ async def async_main() -> None:
 
                 jobs_list_args = parse_jobs_list_command(text)
                 if jobs_list_args is not None:
+                    cmd_log.log_simple_command("/jobs_list", text, message_id, user_id)
                     limit, filter_str = jobs_list_args
                     ok, result = _fetch_jobs_list(args.profile, limit, filter_str)
                     if not ok:
@@ -1674,6 +1744,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_gpus_command(text):
+                    cmd_log.log_simple_command("/gpus", text, message_id, user_id)
                     ok, result = _fetch_gpu_instance_types(args.profile)
                     if not ok:
                         send_telegram_reply(
@@ -1694,6 +1765,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_s3_backup_command(text):
+                    cmd_log.log_simple_command("/s3_backup", text, message_id, user_id)
                     state = _ensure_state_for_slug(workdir, current_experiment_slug)
                     running_backups = _collect_running_s3_backups(state)
                     if running_backups:
@@ -1733,6 +1805,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_kill_s3_bakup_command(text):
+                    cmd_log.log_simple_command("/kill_s3_backup", text, message_id, user_id)
                     state = _ensure_state_for_slug(workdir, current_experiment_slug)
                     _collect_running_s3_backups(state)
                     killed, alive = _kill_s3_backups(state)
@@ -1750,6 +1823,7 @@ async def async_main() -> None:
                     continue
 
                 if parse_s3_backup_list_command(text):
+                    cmd_log.log_simple_command("/s3_backup_list", text, message_id, user_id)
                     ok, msg = _list_s3_backups(current_experiment_slug, python_executable)
                     send_telegram_reply(
                         token,
@@ -1787,6 +1861,7 @@ async def async_main() -> None:
                             token,
                             chat_id,
                             _model,
+                            user_id,
                         ),
                     )
                     proc.start()
@@ -1821,6 +1896,7 @@ async def async_main() -> None:
                             token,
                             chat_id,
                             _model,
+                            user_id,
                         ),
                     )
                     proc.start()
@@ -1829,6 +1905,7 @@ async def async_main() -> None:
 
                 desc = parse_experiment_changes_command(text)
                 if desc is not None:
+                    cmd_log.log_simple_command("/experiment_changes", text, message_id, user_id)
                     set_message_reaction(token, chat_id, message_id)
                     logger.info("Received /experiment_changes: %s", desc[:200])
                     if experiment_proc is not None and experiment_proc.is_alive():

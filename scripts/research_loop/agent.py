@@ -17,6 +17,7 @@ import shlex
 import uuid
 from contextlib import nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -43,6 +44,14 @@ from claude_agent_sdk.types import (
 )
 
 from .base import read_all_experiment_plans
+
+
+@dataclass
+class AgentStats:
+    """Usage statistics from a single agent invocation."""
+    tokens_input: int = 0
+    tokens_output: int = 0
+    cost_usd: float = 0.0
 
 # Optional Langfuse observability (no-op when not installed or LANGFUSE_* not set)
 try:
@@ -464,6 +473,7 @@ class AgentHelper:
         self._model = model
         self._active_client: Optional[ClaudeSDKClient] = None
         self._session_turn_count = 0  # for Langfuse per-message spans
+        self.last_stats: AgentStats = AgentStats()  # populated after each run_oneshot call
 
     # -- system prompt construction ----------------------------------------
 
@@ -617,6 +627,11 @@ class AgentHelper:
             except Exception as e:
                 self._log.error("Error flushing Langfuse: %s", e)
 
+        self.last_stats = AgentStats(
+            tokens_input=(usage_details or {}).get("input", 0) or 0,
+            tokens_output=(usage_details or {}).get("output", 0) or 0,
+            cost_usd=total_cost,
+        )
         self._log.info(
             "One-shot agent done (cost=$%.4f, %s, %d chars)",
             total_cost,
