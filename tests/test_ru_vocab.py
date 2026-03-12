@@ -155,11 +155,13 @@ class TestRuVocabExperimentsConfig:
 
             configs = ru_vocab_experiments()
             assert isinstance(configs, list), "ru_vocab_experiments() should return a list"
-            # 3 experiments on ru-giga checkpoint:
-            # 1. Full unfreeze with linear projection (low_dim=2048)
-            # 2. Full unfreeze without linear projection
-            # 3. LoRA (r=256, rsLoRA) with linear projection (low_dim=2048)
-            assert len(configs) == 3, f"Expected 3 configs, got {len(configs)}"
+            # 5 experiments × 2 tokenizers (ru-giga, ru-tpro) = 10 configs:
+            # 1. Embeddings-only without projection
+            # 2. Embeddings-only with projection (low_dim=2048, no bias)
+            # 3. Full unfreeze without projection
+            # 4. Full unfreeze with projection (low_dim=2048, no bias)
+            # 5. LoRA with projection (low_dim=2048, no bias)
+            assert len(configs) == 10, f"Expected 10 configs (5 experiments × 2 tokenizers), got {len(configs)}"
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
@@ -186,7 +188,7 @@ class TestRuVocabExperimentsConfig:
                 sys.path.remove(scripts_path)
 
     def test_ru_vocab_experiments_uses_correct_models(self):
-        """Configs should use the ru-giga model checkpoint."""
+        """Configs should use both ru-giga and ru-tpro model checkpoints."""
         import sys
         scripts_path = os.path.join(os.getcwd(), "scripts", "jobs")
         if scripts_path not in sys.path:
@@ -208,10 +210,12 @@ class TestRuVocabExperimentsConfig:
                     model_path = parts[idx + 1]
                     model_paths.append(model_path)
 
-            assert len(model_paths) == 3, f"Expected 3 model paths, got {len(model_paths)}"
-            # All should use ru-giga checkpoint
+            assert len(model_paths) == 10, f"Expected 10 model paths, got {len(model_paths)}"
+            # 5 configs should use ru-giga, 5 should use ru-tpro
             ru_giga_count = sum(1 for path in model_paths if "ru-giga" in path)
-            assert ru_giga_count == 3, f"Expected 3 ru-giga configs, got {ru_giga_count}"
+            ru_tpro_count = sum(1 for path in model_paths if "ru-tpro" in path)
+            assert ru_giga_count == 5, f"Expected 5 ru-giga configs, got {ru_giga_count}"
+            assert ru_tpro_count == 5, f"Expected 5 ru-tpro configs, got {ru_tpro_count}"
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
@@ -238,7 +242,8 @@ class TestRuVocabExperimentsConfig:
                 sys.path.remove(scripts_path)
 
     def test_ru_vocab_experiments_uses_correct_optimized_params(self):
-        """Configs should use full_unfreeze_with_linear_projection, full, or lora_with_linear_projection."""
+        """Configs should use embeddings_lm_head, embeddings_linear_projection_pretrained_lm_head,
+        full_unfreeze_with_linear_projection, full, or lora_with_linear_projection."""
         import sys
         scripts_path = os.path.join(os.getcwd(), "scripts", "jobs")
         if scripts_path not in sys.path:
@@ -249,27 +254,52 @@ class TestRuVocabExperimentsConfig:
 
             configs = ru_vocab_experiments()
 
-            # 3 experiments:
-            # 1. full_unfreeze_with_linear_projection
-            # 2. full
-            # 3. lora_with_linear_projection
+            # 5 experiments × 2 tokenizers = 10 configs:
+            # 1. embeddings_lm_head (no projection)
+            # 2. embeddings_linear_projection_pretrained_lm_head (with projection, no bias)
+            # 3. full (without projection)
+            # 4. full_unfreeze_with_linear_projection (with projection, no bias)
+            # 5. lora_with_linear_projection (with projection, no bias)
+            embeddings_lm_head_count = 0
+            embeddings_lp_pretrained_lm_head_count = 0
             full_unfreeze_lp_count = 0
             full_count = 0
             lora_lp_count = 0
 
             for config in configs:
                 args = config["args"]
-                if "--optimized_params full_unfreeze_with_linear_projection" in args:
+                if "--optimized_params embeddings_lm_head" in args:
+                    embeddings_lm_head_count += 1
+                    # Should NOT have embedding_low_dim
+                    assert "--embedding_low_dim" not in args, (
+                        f"embeddings_lm_head config should NOT have embedding_low_dim: {args}"
+                    )
+                elif "--optimized_params embeddings_linear_projection_pretrained_lm_head" in args:
+                    embeddings_lp_pretrained_lm_head_count += 1
+                    # Should have embedding_low_dim=2048 and bias=false
+                    assert "--embedding_low_dim 2048" in args, (
+                        f"embeddings_linear_projection_pretrained_lm_head should have embedding_low_dim=2048: {args}"
+                    )
+                    assert "--embedding_linear_projection_bias false" in args, (
+                        f"embeddings_linear_projection_pretrained_lm_head should have bias=false: {args}"
+                    )
+                elif "--optimized_params full_unfreeze_with_linear_projection" in args:
                     full_unfreeze_lp_count += 1
-                    # Should have embedding_low_dim=2048
+                    # Should have embedding_low_dim=2048 and bias=false
                     assert "--embedding_low_dim 2048" in args, (
                         f"full_unfreeze_with_linear_projection config should have embedding_low_dim=2048: {args}"
                     )
+                    assert "--embedding_linear_projection_bias false" in args, (
+                        f"full_unfreeze_with_linear_projection should have bias=false: {args}"
+                    )
                 elif "--optimized_params lora_with_linear_projection" in args:
                     lora_lp_count += 1
-                    # Should have embedding_low_dim=2048
+                    # Should have embedding_low_dim=2048 and bias=false
                     assert "--embedding_low_dim 2048" in args, (
                         f"lora_with_linear_projection config should have embedding_low_dim=2048: {args}"
+                    )
+                    assert "--embedding_linear_projection_bias false" in args, (
+                        f"lora_with_linear_projection should have bias=false: {args}"
                     )
                 elif "--optimized_params full" in args:
                     full_count += 1
@@ -280,14 +310,20 @@ class TestRuVocabExperimentsConfig:
                 else:
                     raise AssertionError(f"Config has unexpected optimized_params: {args}")
 
-            assert full_unfreeze_lp_count == 1, (
-                f"Expected 1 full_unfreeze_with_linear_projection config, got {full_unfreeze_lp_count}"
+            assert embeddings_lm_head_count == 2, (
+                f"Expected 2 embeddings_lm_head configs, got {embeddings_lm_head_count}"
             )
-            assert full_count == 1, (
-                f"Expected 1 full config, got {full_count}"
+            assert embeddings_lp_pretrained_lm_head_count == 2, (
+                f"Expected 2 embeddings_linear_projection_pretrained_lm_head configs, got {embeddings_lp_pretrained_lm_head_count}"
             )
-            assert lora_lp_count == 1, (
-                f"Expected 1 lora_with_linear_projection config, got {lora_lp_count}"
+            assert full_unfreeze_lp_count == 2, (
+                f"Expected 2 full_unfreeze_with_linear_projection configs, got {full_unfreeze_lp_count}"
+            )
+            assert full_count == 2, (
+                f"Expected 2 full configs, got {full_count}"
+            )
+            assert lora_lp_count == 2, (
+                f"Expected 2 lora_with_linear_projection configs, got {lora_lp_count}"
             )
         finally:
             if scripts_path in sys.path:
@@ -313,37 +349,57 @@ class TestRuVocabExperimentsConfig:
                 assert config["instance_type"] == "a100.4gpu", (
                     f"Expected instance_type='a100.4gpu', got {config['instance_type']}"
                 )
-                assert config["experiment_slug"] == "ru_vocab_full_unfreeze", (
-                    f"Expected experiment_slug='ru_vocab_full_unfreeze', got {config['experiment_slug']}"
+                assert config["experiment_slug"] == "ru_vocab_lr1e4_nobias", (
+                    f"Expected experiment_slug='ru_vocab_lr1e4_nobias', got {config['experiment_slug']}"
                 )
 
                 # Check training hyperparameters in args
-                assert "--gradient_accumulation_steps 16" in args, (
-                    "gradient_accumulation_steps should be 16 (for total_batch_size=128: 2*4*16=128)"
-                )
-                assert "--per_device_train_batch_size 2" in args, (
-                    "per_device_train_batch_size should be 2"
-                )
                 assert "--max_sequence_length 2048" in args, (
                     "max_sequence_length should be 2048"
                 )
-                assert "--max_steps 10000" in args, (
-                    "max_steps should be 10000"
+                assert "--max_steps 5000" in args, (
+                    "max_steps should be 5000"
                 )
-                assert "--warmup_steps 1000" in args, (
-                    "warmup_steps should be 1000"
+                assert "--warmup_steps 500" in args, (
+                    "warmup_steps should be 500"
                 )
                 assert "--save_steps 2000" in args, (
                     "save_steps should be 2000"
                 )
 
-                # Learning rate and weight decay should be same for all full unfreeze experiments
-                assert "--learning_rate 0.0003" in args or "--learning_rate 3e-4" in args or "--learning_rate 3e-04" in args, (
-                    f"All jobs should have learning_rate=3e-4, got: {args}"
+                # Learning rate and weight decay should be 1e-4 and 0.01 for all experiments
+                assert "--learning_rate 0.0001" in args or "--learning_rate 1e-4" in args or "--learning_rate 1e-04" in args, (
+                    f"All jobs should have learning_rate=1e-4, got: {args}"
                 )
                 assert "--weight_decay 0.01" in args, (
                     f"All jobs should have weight_decay=0.01, got: {args}"
                 )
+
+                # Verify batch size and gradient accumulation settings per variant
+                if "--optimized_params embeddings_lm_head" in args or "--optimized_params embeddings_linear_projection_pretrained_lm_head" in args:
+                    # Embeddings-only: batch_size=8, grad_accum=4 (total=128)
+                    assert "--per_device_train_batch_size 8" in args, (
+                        f"Embeddings-only should have batch_size=8: {args}"
+                    )
+                    assert "--gradient_accumulation_steps 4" in args, (
+                        f"Embeddings-only should have grad_accum=4: {args}"
+                    )
+                elif "--optimized_params full" in args or "--optimized_params full_unfreeze_with_linear_projection" in args:
+                    # Full unfreeze: batch_size=2, grad_accum=16 (total=128)
+                    assert "--per_device_train_batch_size 2" in args, (
+                        f"Full unfreeze should have batch_size=2: {args}"
+                    )
+                    assert "--gradient_accumulation_steps 16" in args, (
+                        f"Full unfreeze should have grad_accum=16: {args}"
+                    )
+                elif "--optimized_params lora_with_linear_projection" in args:
+                    # LoRA: batch_size=4, grad_accum=8 (total=128)
+                    assert "--per_device_train_batch_size 4" in args, (
+                        f"LoRA should have batch_size=4: {args}"
+                    )
+                    assert "--gradient_accumulation_steps 8" in args, (
+                        f"LoRA should have grad_accum=8: {args}"
+                    )
         finally:
             if scripts_path in sys.path:
                 sys.path.remove(scripts_path)
