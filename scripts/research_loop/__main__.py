@@ -46,6 +46,7 @@ from .telegram_notify import (
     get_updates,
     HELP_MESSAGE,
     parse_disable_stage_command,
+    parse_enable_stage_command,
     parse_experiment_changes_command,
     parse_experiment_command,
     parse_experiment_list_command,
@@ -1702,6 +1703,38 @@ async def async_main() -> None:
                             f"Stage '{stage_lower}' disabled. It will be skipped on the next pipeline run.",
                             reply_to_message_id=message_id,
                         )
+                    continue
+
+                stage_to_enable = parse_enable_stage_command(text)
+                if stage_to_enable is not None:
+                    cmd_log.log_simple_command("/enable_stage", text, message_id, user_id)
+                    stage_lower = stage_to_enable.strip().lower()
+                    if stage_lower not in ALL_STAGES:
+                        send_telegram_reply(
+                            token,
+                            chat_id,
+                            f"Unknown stage: {stage_to_enable!r}. Use /list_stages to see valid stages.",
+                            reply_to_message_id=message_id,
+                        )
+                    else:
+                        bot_state = _load_bot_state_full(workdir)
+                        disabled = list(bot_state.get("disabled_stages") or [])
+                        if stage_lower in disabled:
+                            disabled.remove(stage_lower)
+                            _save_bot_state(workdir, disabled_stages=disabled)
+                            send_telegram_reply(
+                                token,
+                                chat_id,
+                                f"Stage '{stage_lower}' enabled. It will run on the next pipeline run.",
+                                reply_to_message_id=message_id,
+                            )
+                        else:
+                            send_telegram_reply(
+                                token,
+                                chat_id,
+                                f"Stage '{stage_lower}' is not disabled (already enabled).",
+                                reply_to_message_id=message_id,
+                            )
                     continue
 
                 if parse_list_stages_command(text):

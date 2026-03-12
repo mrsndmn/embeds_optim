@@ -54,6 +54,8 @@ CMD_EXPERIMENT = "/experiment"
 CMD_EXPERIMENT_LIST = "/experiment_list"
 # Disable a pipeline stage (skip it on next run)
 CMD_DISABLE_STAGE = "/disable_stage"
+# Enable a previously disabled pipeline stage
+CMD_ENABLE_STAGE = "/enable_stage"
 # List all pipeline stages (disabled marked with (*))
 CMD_LIST_STAGES = "/list_stages"
 CMD_LISTE_STAGES = "/liste_stages"
@@ -900,6 +902,15 @@ def parse_disable_stage_command(text: str) -> Optional[str]:
     return rest if rest else None
 
 
+def parse_enable_stage_command(text: str) -> Optional[str]:
+    """If text is /enable_stage <stage>, return the stage name; else None."""
+    t = text.strip()
+    if not t.startswith(CMD_ENABLE_STAGE):
+        return None
+    rest = t[len(CMD_ENABLE_STAGE) :].strip()
+    return rest if rest else None
+
+
 def parse_list_stages_command(text: str) -> bool:
     """True if text is /list_stages or /liste_stages (or with trailing text)."""
     t = text.strip()
@@ -970,6 +981,7 @@ HELP_MESSAGE = """\
 /model opus | sonnet — switch Claude code agent model (affects next pipeline and /q)
 /restart — exit the bot so a supervisor can restart it (run under supervisor for this to work)
 /disable_stage <stage> — disable a pipeline stage (skipped on next run)
+/enable_stage <stage> — re-enable a previously disabled pipeline stage
 /list_stages — list all stages; disabled stages marked with (*) (alias: /liste_stages)
 /jobs_list [N] [filter] — list N most recent jobs (default: 10) with optional filter
 /gpus — show available GPU instance types with availability count
