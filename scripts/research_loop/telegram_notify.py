@@ -34,6 +34,8 @@ CMD_HELP = "/help"
 CMD_KILL = "/kill"
 # Kill the running /q handler
 CMD_KILL_Q = "/kill_q"
+# Kill the running /self handler
+CMD_KILL_SELF = "/kill_self"
 # Show status of running agents and git commit
 CMD_STATUS = "/status"
 # Run detached backup of artifacts to s3
@@ -784,6 +786,12 @@ def parse_kill_q_command(text: str) -> bool:
     return t == CMD_KILL_Q or t.startswith(CMD_KILL_Q + " ")
 
 
+def parse_kill_self_command(text: str) -> bool:
+    """True if text is /kill_self or /kill_self ..."""
+    t = text.strip()
+    return t == CMD_KILL_SELF or t.startswith(CMD_KILL_SELF + " ")
+
+
 def parse_status_command(text: str) -> bool:
     """True if text is /status or /status ..."""
     t = text.strip()
@@ -888,6 +896,7 @@ HELP_MESSAGE = """\
 /list_stages — list all stages; disabled stages marked with (*) (alias: /liste_stages)
 /kill — stop the /experiment_changes handler and clear its state
 /kill_q — stop the /q handler
+/kill_self — stop the /self handler
 /status — show running agents, pipeline state, and git commit
 /s3_backup — run detached backup of ./artifacts to s3
 /s3_backup_list — list existing backups in s3

@@ -51,6 +51,7 @@ from .telegram_notify import (
     parse_help_command,
     parse_kill_command,
     parse_kill_q_command,
+    parse_kill_self_command,
     parse_kill_s3_bakup_command,
     parse_list_stages_command,
     parse_model_command,
@@ -641,10 +642,11 @@ def _format_status(
     workdir: str,
     experiment_proc: Optional[multiprocessing.Process],
     q_proc: Optional[multiprocessing.Process],
+    self_proc: Optional[multiprocessing.Process],
     experiment_slug: str,
     profile: str,
 ) -> str:
-    """Build /status message as HTML: active tasks, stage progress, q state, git info."""
+    """Build /status message as HTML: active tasks, stage progress, q state, self state, git info."""
     lines: List[str] = []
     state_for_backup = PipelineState.load(workdir)
 
@@ -784,6 +786,10 @@ def _format_status(
     q_label = "Q handler"
     q_val = "running" if (q_proc is not None and q_proc.is_alive()) else "idle"
     lines.append(_row(q_label, q_val, code_value=False))
+
+    self_label = "Self handler"
+    self_val = "running" if (self_proc is not None and self_proc.is_alive()) else "idle"
+    lines.append(_row(self_label, self_val, code_value=False))
 
     if state_for_backup is not None:
         running_backups = _collect_running_s3_backups(state_for_backup)
@@ -1108,6 +1114,7 @@ async def async_main() -> None:
         update_queue: Optional[multiprocessing.Queue] = None
         experiment_proc: Optional[multiprocessing.Process] = None
         q_proc: Optional[multiprocessing.Process] = None
+        self_proc: Optional[multiprocessing.Process] = None
 
         current_experiment_slug = _load_bot_state(workdir) or args.experiment_slug
         _save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
@@ -1176,6 +1183,9 @@ async def async_main() -> None:
             if q_proc is not None and not q_proc.is_alive():
                 q_proc.join()
                 q_proc = None
+            if self_proc is not None and not self_proc.is_alive():
+                self_proc.join()
+                self_proc = None
 
             now = time.monotonic()
             if now >= next_backup_check_at:
@@ -1287,9 +1297,20 @@ async def async_main() -> None:
                     )
                     continue
 
+                if parse_kill_self_command(text):
+                    if self_proc is not None and self_proc.is_alive():
+                        self_proc.terminate()
+                        self_proc.join(timeout=10)
+                        self_proc = None
+                    send_telegram_reply(
+                        token, chat_id, "Self handler killed.",
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
                 if parse_status_command(text):
                     status_text = _format_status(
-                        workdir, experiment_proc, q_proc, current_experiment_slug, args.profile,
+                        workdir, experiment_proc, q_proc, self_proc, current_experiment_slug, args.profile,
                     )
                     send_telegram_reply_html(
                         token, chat_id, status_text,
@@ -1442,10 +1463,10 @@ async def async_main() -> None:
 
                 self_query = parse_self_command(text)
                 if self_query is not None:
-                    if q_proc is not None and q_proc.is_alive():
+                    if self_proc is not None and self_proc.is_alive():
                         send_telegram_reply(
                             token, chat_id,
-                            "A /q or /self is already running. Use /kill_q to stop it.",
+                            "A /self is already running. Use /kill_self to stop it.",
                             reply_to_message_id=message_id,
                         )
                     else:
@@ -1453,7 +1474,7 @@ async def async_main() -> None:
                         logger.info("Received /self: %s", self_query[:200])
                         _state = PipelineState.load(workdir)
                         _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
-                        q_proc = multiprocessing.Process(
+                        self_proc = multiprocessing.Process(
                             target=run_self_worker,
                             args=(
                                 workdir,
@@ -1465,7 +1486,7 @@ async def async_main() -> None:
                                 _model,
                             ),
                         )
-                        q_proc.start()
+                        self_proc.start()
                     continue
 
                 desc = parse_experiment_changes_command(text)
