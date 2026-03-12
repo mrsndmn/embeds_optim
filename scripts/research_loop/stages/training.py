@@ -10,10 +10,10 @@ from typing import Any, Dict, List, Optional
 from mls.manager.job.utils import FINAL_JOB_STATUSES, SUCCESS_JOB_STATUSES
 
 from ..base import PipelineContext, PipelineStage, StageResult, StageStatus, logger
+from ..config import get_config
 from ..telegram_notify import send_telegram_reply
 
 TRAINING_JOBS_JSON_MARKER = "__TRAINING_JOBS_JSON__"
-MLS_BIN = "/home/jovyan/.mlspace/envs/embeds_optim/bin/mls"
 
 
 def _parse_launched_jobs_from_output(output: str) -> Optional[List[Dict[str, Any]]]:
@@ -74,16 +74,14 @@ class TrainingStage(PipelineStage):
         )
 
     def _description_filter(self, ctx: PipelineContext) -> str:
-        slug = (ctx.current_experiment_slug or "").strip()
-        if slug:
-            return f"embeds_optim/{slug}"
-        return "embeds_optim/"
+        cfg = ctx.config
+        return cfg.job_desc_pattern(ctx.current_experiment_slug or "")
 
     def _get_jobs_table(self, ctx: PipelineContext) -> str:
         desc_filter = self._description_filter(ctx)
         proc = self._run_subprocess(
             [
-                MLS_BIN,
+                ctx.config.mls_bin,
                 "job",
                 "table",
                 "--limit",
@@ -101,7 +99,7 @@ class TrainingStage(PipelineStage):
         for job_name in job_names:
             proc = self._run_subprocess(
                 [
-                    MLS_BIN,
+                    ctx.config.mls_bin,
                     "job",
                     "kill",
                     job_name,
@@ -151,7 +149,7 @@ class TrainingStage(PipelineStage):
         else:
             time.sleep(60)
             in_progress = ctx.job_tracker.get_in_progress(
-                desc_pattern="*<PROJECT_SLUG>*",
+                desc_pattern=ctx.config.training_fallback_desc_pattern(),
             )
             training_jobs = [
                 j for j in in_progress

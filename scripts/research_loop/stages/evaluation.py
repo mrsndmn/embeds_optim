@@ -6,6 +6,7 @@ import json
 from typing import Any, Dict, List
 
 from ..base import PipelineContext, PipelineStage, StageResult, StageStatus, logger
+from ..config import get_config
 
 
 class EvaluationStage(PipelineStage):
@@ -63,7 +64,7 @@ class EvaluationStage(PipelineStage):
 
         if not new_from_script:
             in_progress = ctx.job_tracker.get_in_progress(
-                desc_pattern="*Eval*<PROJECT_SLUG>*",
+                desc_pattern=ctx.config.eval_fallback_desc_pattern(),
             )
             if in_progress:
                 new_from_script = [j["job_name"] for j in in_progress]

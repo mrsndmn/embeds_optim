@@ -14,6 +14,7 @@ from typing import Any, List, Optional
 from mls.manager.job.utils import FINAL_JOB_STATUSES
 
 from .base import PipelineState
+from .config import get_config
 from .job_tracker import JobTracker
 from .telegram_notify import _escape_html
 
@@ -119,7 +120,8 @@ def format_status(
         return "unknown"
 
     def _read_run_jobs_metric(prefix: str) -> Optional[dict[str, Any]]:
-        path = Path("/workspace-SR004.nfs2/arkhip/run-jobs") / f"{prefix}.json"
+        cfg = get_config()
+        path = cfg.run_jobs_metrics_dir / f"{prefix}.json"
         if not path.exists():
             return None
         try:

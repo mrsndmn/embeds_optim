@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .base import PipelineState
+from .config import get_config
 
 logger = logging.getLogger("pipeline")
 
@@ -35,15 +36,16 @@ def _backup_command(
     python_executable: str,
     dt: Optional[datetime] = None,
 ) -> tuple[str, str]:
+    cfg = get_config()
     now = dt or datetime.now(timezone.utc)
     date_time = now.strftime("%Y%m%d_%H%M%S")
     archive_name = f"artifacts_{date_time}.tar"
-    s3_uri = f"s3://gigaeye-kandinsky-spark/AIRI-FusionBrain/{experiment_slug}/{archive_name}"
+    s3_uri = cfg.s3_uri(experiment_slug, archive_name)
     artifacts_path = os.path.join(workdir, "artifacts")
     s3cmd = _s3cmd_path(python_executable)
     cmd = (
         f'tar -cvf - "{artifacts_path}" | '
-        f"{s3cmd} --multipart-chunk-size-mb=500 --config /workspace-SR004.nfs2/s3cmd/.s3cfg "
+        f"{s3cmd} --multipart-chunk-size-mb=500 --config {cfg.s3cfg_path} "
         f'put - "{s3_uri}"'
     )
     return cmd, s3_uri
@@ -86,8 +88,9 @@ def start_s3_backup(
     workdir: str, experiment_slug: str, python_executable: str
 ) -> tuple[int, str, str]:
     """Launch a detached S3 backup subprocess. Returns (pid, command, s3_uri)."""
+    cfg = get_config()
     cmd, s3_uri = _backup_command(workdir, experiment_slug, python_executable)
-    log_dir = Path("/workspace-SR004.nfs2/arkhip/run/s3-backup")
+    log_dir = cfg.s3_backup_log_dir
     log_dir.mkdir(parents=True, exist_ok=True)
     project = Path(workdir).name
     pid = os.getpid()
@@ -112,11 +115,12 @@ def list_s3_backups(
 
     Returns (success, message).
     """
-    s3_prefix = f"s3://gigaeye-kandinsky-spark/AIRI-FusionBrain/{experiment_slug}/"
+    cfg = get_config()
+    s3_prefix = cfg.s3_uri(experiment_slug) + "/"
     s3cmd = _s3cmd_path(python_executable)
     cmd = [
         s3cmd,
-        "--config", "/workspace-SR004.nfs2/s3cmd/.s3cfg",
+        "--config", cfg.s3cfg_path,
         "ls", s3_prefix,
     ]
     try:

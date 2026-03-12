@@ -34,6 +34,7 @@ from .base import PipelineContext, PipelineState, setup_logging
 from .bot_state import load_bot_state, save_bot_state
 from .cli import DEFAULT_STAGES, STAGE_MAP, build_args, resolve_stages
 from .commands import run_telegram_command_loop
+from .config import get_config
 from .job_tracker import JobTracker
 from .pipeline import ResearchPipeline
 
@@ -43,10 +44,8 @@ logger = logging.getLogger("pipeline")
 async def run_debug_job(args) -> None:
     """Download job logs and run agent to debug failure (--debug-job)."""
     setup_logging(verbose=args.verbose)
-    workdir = os.getcwd().replace(
-        "/mnt/virtual_ai0001053-00054_SR004-nfs2/",
-        "/workspace-SR004.nfs2/",
-    )
+    cfg = get_config()
+    workdir = cfg.remap_path(os.getcwd())
     python_executable = sys.executable
     job_id = args.debug_job
 
@@ -103,11 +102,8 @@ async def async_main() -> None:
         await run_debug_job(args)
         return
 
-    workdir = os.getcwd()
-    workdir = workdir.replace(
-        "/mnt/virtual_ai0001053-00054_SR004-nfs2/",
-        "/workspace-SR004.nfs2/",
-    )
+    cfg = get_config()
+    workdir = cfg.remap_path(os.getcwd())
     args.experiment_slug = (args.experiment_slug or "").strip() or load_bot_state(workdir)
     if not args.experiment_slug:
         print(

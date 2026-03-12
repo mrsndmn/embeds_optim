@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from .agent import AgentHelper
+    from .config import ResearchLoopConfig
     from .job_tracker import JobTracker
 
 logger = logging.getLogger("pipeline")
@@ -410,7 +411,14 @@ class PipelineContext:
         max_retries: int = 3,
         experiment_goal: str = "",
         experiment_changes: str = "",
+        config: Optional["ResearchLoopConfig"] = None,
     ):
+        # Lazily import to avoid circular imports at module level
+        if config is None:
+            from .config import get_config
+            config = get_config()
+
+        self.config: ResearchLoopConfig = config  # type: ignore[assignment]
         self.workdir = workdir
         self.python_executable = python_executable
         self.profile = profile
