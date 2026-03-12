@@ -253,16 +253,18 @@ def _run_agent_worker(
     with CommandTimer() as timer:
         try:
             method = getattr(ctx.agent, agent_method)
-            response = asyncio.run(
+            full_response, final_output = asyncio.run(
                 method(
                     query,
                     langfuse_context={"operation": langfuse_operation},
                 ),
             )
+            # Send only the last assistant message (summary) to Telegram;
+            # full verbose response is preserved in logs and Langfuse.
             send_telegram_reply_markdown(
                 telegram_token,
                 telegram_chat_id,
-                response or "(no response)",
+                final_output or "(no response)",
                 reply_to_message_id=message_id,
             )
             stats = ctx.agent.last_stats

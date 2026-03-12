@@ -507,8 +507,12 @@ class AgentHelper:
         extra_context: str = "",
         langfuse_context: Optional[Dict[str, Any]] = None,
         system_prompt_override: Optional[str] = None,
-    ) -> str:
-        """Run a single agent task and return concatenated text response."""
+    ) -> Tuple[str, str]:
+        """Run a single agent task and return (full_response, last_assistant_text).
+
+        full_response: concatenation of all AssistantMessage text parts (verbose).
+        last_assistant_text: text from the last AssistantMessage only (summary).
+        """
         if system_prompt_override is not None:
             system_prompt = system_prompt_override
         else:
@@ -547,6 +551,7 @@ class AgentHelper:
             if lf else nullcontext()
         )
         text_parts: List[str] = []
+        last_assistant_text = ""
         oneshot_messages: List[Any] = []
         total_cost = 0.0
         usage_details: Optional[Dict[str, int]] = None
@@ -565,7 +570,9 @@ class AgentHelper:
                     self._display_message(message)
                     oneshot_messages.append(message)
                     if isinstance(message, AssistantMessage):
-                        text_parts.append(_collect_text(message))
+                        t = _collect_text(message)
+                        text_parts.append(t)
+                        last_assistant_text = t
                     elif isinstance(message, ResultMessage):
                         total_cost = getattr(message, "total_cost_usd", 0.0) or 0.0
                         usage_details = _usage_from_result_message(message)
@@ -638,16 +645,18 @@ class AgentHelper:
             _format_usage_log(usage_details),
             len(response),
         )
-        return response
+        final_output = last_assistant_text or response
+        return (response, final_output)
 
     async def answer_question(
         self,
         question: str,
         langfuse_context: Optional[Dict[str, Any]] = None,
-    ) -> str:
+    ) -> Tuple[str, str]:
         """Answer a user question about the experiment report or codebase (used by Telegram /q command).
 
         Uses SYSTEM_PROMPT_QUESTION so the agent focuses on reading files and giving concise answers.
+        Returns (full_response, last_assistant_text).
         """
         return await self.run_oneshot(
             question,
@@ -659,11 +668,12 @@ class AgentHelper:
         self,
         query: str,
         langfuse_context: Optional[Dict[str, Any]] = None,
-    ) -> str:
+    ) -> Tuple[str, str]:
         """Modify the research loop code itself (used by Telegram /self command).
 
         Uses a specialized system prompt that allows code modifications in scripts/research_loop/.
         Commits changes at the end.
+        Returns (full_response, last_assistant_text).
         """
         system_prompt = f"""\
 You are Claude Code running as an autonomous agent that can modify its own codebase.
@@ -1058,10 +1068,11 @@ experiment hypotheses. For each hypothesis:
 Be specific and actionable. Prefer small, incremental experiments.
 Print your hypotheses in a structured format.
 """
-        return await self.run_oneshot(
+        response, _final = await self.run_oneshot(
             prompt,
             langfuse_context={"operation": "hypothesis"},
         )
+        return response
 
     async def plan_experiment(
         self,
@@ -1338,10 +1349,11 @@ Only read files and produce a written proposal.**
 
 Do not make any changes to the code. Only output the proposals.
 """
-        return await self.run_oneshot(
+        response, _final = await self.run_oneshot(
             prompt,
             langfuse_context={"operation": "reflection"},
         )
+        return response
 
     async def determine_pipeline_restart(
         self,
@@ -1415,7 +1427,7 @@ Use one of the stage names: {stages_list}. The experiment_changes must be
 plain text. pending_jobs must be a JSON array of zero or more job ID strings.
 pending_jobs_stage must be either "training" or "evaluation".
 """
-        response = await self.run_oneshot(
+        response, _final = await self.run_oneshot(
             prompt,
             langfuse_context={"operation": "determine_pipeline_restart"},
         )
@@ -1510,7 +1522,7 @@ Respond with a single JSON object only:
   "reason": "short explanation"
 }}
 """
-        response = await self.run_oneshot(
+        response, _final = await self.run_oneshot(
             prompt,
             langfuse_context={"operation": "decide_training_job_impact"},
         )
