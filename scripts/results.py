@@ -51,7 +51,7 @@ def get_last_checkpoints_per_experiment(
             for cp_path in model_path.iterdir():
                 if not cp_path.is_dir() or not cp_path.name.startswith("checkpoint-"):
                     continue
-                if (cp_path / "config.json").exists():
+                if (cp_path / "config.json").exists() or (cp_path / "adapter_config.json").exists():
                     step = extract_checkpoint_step(cp_path.name)
                     checkpoints.append((step, cp_path))
 
