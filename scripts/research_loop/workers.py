@@ -213,8 +213,96 @@ def run_experiment_worker(
 
 
 # ---------------------------------------------------------------------------
-# /q worker
+# Generic agent command worker (/q and /self share the same structure)
 # ---------------------------------------------------------------------------
+
+def _run_agent_worker(
+    workdir: str,
+    python_executable: str,
+    query: str,
+    message_id: int,
+    telegram_token: str,
+    telegram_chat_id: str,
+    claude_model: str,
+    user_id: int,
+    *,
+    command_name: str,
+    agent_method: str,
+    langfuse_operation: str,
+) -> None:
+    """Shared process entry point for /q and /self workers.
+
+    Args:
+        command_name: Slash command name for logging (e.g. "/q", "/self").
+        agent_method: Name of the AgentHelper method to call (e.g. "answer_question", "self_modify_code").
+        langfuse_operation: Operation name for Langfuse tracing context.
+    """
+    setup_logging(verbose=True)
+    cmd_log = CommandLog(workdir)
+    ctx = PipelineContext(
+        workdir=workdir,
+        python_executable=python_executable,
+        experiment_changes="",
+    )
+    ctx.agent = AgentHelper(
+        workdir=workdir,
+        python_executable=python_executable,
+        experiment_changes="",
+        model=claude_model,
+    )
+    with CommandTimer() as timer:
+        try:
+            method = getattr(ctx.agent, agent_method)
+            response = asyncio.run(
+                method(
+                    query,
+                    langfuse_context={"operation": langfuse_operation},
+                ),
+            )
+            send_telegram_reply_markdown(
+                telegram_token,
+                telegram_chat_id,
+                response or "(no response)",
+                reply_to_message_id=message_id,
+            )
+            stats = ctx.agent.last_stats
+            cmd_log.log_agent_command(
+                command=command_name,
+                raw_text=f"{command_name} {query}",
+                message_id=message_id,
+                user_id=user_id,
+                model=claude_model,
+                started_at=timer.started_at,
+                duration_sec=timer.duration_sec,
+                tokens_input=stats.tokens_input,
+                tokens_output=stats.tokens_output,
+                cost_usd=stats.cost_usd,
+                status="ok",
+            )
+        except Exception as exc:
+            logging.getLogger("pipeline").exception(
+                "%s worker failed: %s", command_name, exc,
+            )
+            send_telegram_reply(
+                telegram_token,
+                telegram_chat_id,
+                f"Error: {exc!s}",
+                reply_to_message_id=message_id,
+            )
+            cmd_log.log_agent_command(
+                command=command_name,
+                raw_text=f"{command_name} {query}",
+                message_id=message_id,
+                user_id=user_id,
+                model=claude_model,
+                started_at=timer.started_at,
+                duration_sec=timer.duration_sec,
+                status="error",
+                error=str(exc),
+            )
+        finally:
+            asyncio.run(ctx.agent.close_session())
+
 
 def run_q_worker(
     workdir: str,
@@ -227,73 +315,14 @@ def run_q_worker(
     user_id: int = 0,
 ) -> None:
     """Process entry point: answer /q and send reply (picklable)."""
-    setup_logging(verbose=True)
-    cmd_log = CommandLog(workdir)
-    ctx = PipelineContext(
-        workdir=workdir,
-        python_executable=python_executable,
-        experiment_changes="",
+    _run_agent_worker(
+        workdir, python_executable, question, message_id,
+        telegram_token, telegram_chat_id, claude_model, user_id,
+        command_name="/q",
+        agent_method="answer_question",
+        langfuse_operation="telegram_q",
     )
-    ctx.agent = AgentHelper(
-        workdir=workdir,
-        python_executable=python_executable,
-        experiment_changes="",
-        model=claude_model,
-    )
-    with CommandTimer() as timer:
-        try:
-            response = asyncio.run(
-                ctx.agent.answer_question(
-                    question,
-                    langfuse_context={"operation": "telegram_q"},
-                ),
-            )
-            send_telegram_reply_markdown(
-                telegram_token,
-                telegram_chat_id,
-                response or "(no response)",
-                reply_to_message_id=message_id,
-            )
-            stats = ctx.agent.last_stats
-            cmd_log.log_agent_command(
-                command="/q",
-                raw_text=f"/q {question}",
-                message_id=message_id,
-                user_id=user_id,
-                model=claude_model,
-                started_at=timer.started_at,
-                duration_sec=timer.duration_sec,
-                tokens_input=stats.tokens_input,
-                tokens_output=stats.tokens_output,
-                cost_usd=stats.cost_usd,
-                status="ok",
-            )
-        except Exception as exc:
-            logging.getLogger("pipeline").exception("Q worker failed: %s", exc)
-            send_telegram_reply(
-                telegram_token,
-                telegram_chat_id,
-                f"Error: {exc!s}",
-                reply_to_message_id=message_id,
-            )
-            cmd_log.log_agent_command(
-                command="/q",
-                raw_text=f"/q {question}",
-                message_id=message_id,
-                user_id=user_id,
-                model=claude_model,
-                started_at=timer.started_at,
-                duration_sec=timer.duration_sec,
-                status="error",
-                error=str(exc),
-            )
-        finally:
-            asyncio.run(ctx.agent.close_session())
 
-
-# ---------------------------------------------------------------------------
-# /self worker
-# ---------------------------------------------------------------------------
 
 def run_self_worker(
     workdir: str,
@@ -305,66 +334,11 @@ def run_self_worker(
     claude_model: str = "sonnet",
     user_id: int = 0,
 ) -> None:
-    """Process entry point: handle /self command for self-modification of research_loop code (picklable)."""
-    setup_logging(verbose=True)
-    cmd_log = CommandLog(workdir)
-    ctx = PipelineContext(
-        workdir=workdir,
-        python_executable=python_executable,
-        experiment_changes="",
+    """Process entry point: handle /self command for self-modification (picklable)."""
+    _run_agent_worker(
+        workdir, python_executable, query, message_id,
+        telegram_token, telegram_chat_id, claude_model, user_id,
+        command_name="/self",
+        agent_method="self_modify_code",
+        langfuse_operation="telegram_self",
     )
-    ctx.agent = AgentHelper(
-        workdir=workdir,
-        python_executable=python_executable,
-        experiment_changes="",
-        model=claude_model,
-    )
-    with CommandTimer() as timer:
-        try:
-            response = asyncio.run(
-                ctx.agent.self_modify_code(
-                    query,
-                    langfuse_context={"operation": "telegram_self"},
-                ),
-            )
-            send_telegram_reply_markdown(
-                telegram_token,
-                telegram_chat_id,
-                response or "(no response)",
-                reply_to_message_id=message_id,
-            )
-            stats = ctx.agent.last_stats
-            cmd_log.log_agent_command(
-                command="/self",
-                raw_text=f"/self {query}",
-                message_id=message_id,
-                user_id=user_id,
-                model=claude_model,
-                started_at=timer.started_at,
-                duration_sec=timer.duration_sec,
-                tokens_input=stats.tokens_input,
-                tokens_output=stats.tokens_output,
-                cost_usd=stats.cost_usd,
-                status="ok",
-            )
-        except Exception as exc:
-            logging.getLogger("pipeline").exception("Self worker failed: %s", exc)
-            send_telegram_reply(
-                telegram_token,
-                telegram_chat_id,
-                f"Error: {exc!s}",
-                reply_to_message_id=message_id,
-            )
-            cmd_log.log_agent_command(
-                command="/self",
-                raw_text=f"/self {query}",
-                message_id=message_id,
-                user_id=user_id,
-                model=claude_model,
-                started_at=timer.started_at,
-                duration_sec=timer.duration_sec,
-                status="error",
-                error=str(exc),
-            )
-        finally:
-            asyncio.run(ctx.agent.close_session())

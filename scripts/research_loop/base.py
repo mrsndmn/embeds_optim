@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import queue
+import re
 import subprocess
 import sys
 from abc import ABC, abstractmethod
@@ -13,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from .agent import AgentHelper
@@ -99,6 +100,72 @@ def stage_result_from_dict(d: Dict[str, Any]) -> StageResult:
         final_output=d.get("final_output", ""),
         extra=d.get("extra", {}),
     )
+
+
+def parse_stage_verdict(
+    response: str,
+    fail_keywords: Sequence[str] = ("failed", "error", "traceback", "syntax error"),
+    pass_keywords: Sequence[str] = ("fixed", "all passed", "tests pass", "imports ok"),
+    *,
+    log_action: Any = None,
+) -> Tuple[str, List[str]]:
+    """Parse a structured JSON verdict from an agent response, with keyword fallback.
+
+    Looks for a JSON block containing ``{"verdict": "pass"|"fail", "issues": [...]}``.
+    If not found, falls back to keyword heuristics using *fail_keywords* (indicators of
+    failure) and *pass_keywords* (indicators of resolution / success).
+
+    Args:
+        response: Full text response from the agent.
+        fail_keywords: Keywords whose presence (in lowercase) suggests failure.
+        pass_keywords: Keywords whose presence (in lowercase) suggests resolution.
+        log_action: Optional callable ``(msg: str) -> None`` for logging progress.
+
+    Returns:
+        (verdict, issues) where verdict is ``"pass"`` or ``"fail"`` and issues is a
+        (possibly empty) list of issue descriptions extracted from JSON.
+    """
+    _log = log_action or (lambda _msg: None)
+
+    verdict: str | None = None
+    issues: List[str] = []
+
+    # Look for JSON block in response
+    json_match = re.search(
+        r'```json\s*(\{.*?\})\s*```',
+        response,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if not json_match:
+        # Try without code fence
+        json_match = re.search(
+            r'\{[\s\n]*"verdict"[\s\n]*:[\s\S]*?\}',
+            response,
+            re.IGNORECASE,
+        )
+
+    if json_match:
+        try:
+            json_str = json_match.group(1) if json_match.lastindex else json_match.group(0)
+            data = json.loads(json_str)
+            verdict = data.get("verdict", "").lower()
+            issues = data.get("issues", [])
+            if not isinstance(issues, list):
+                issues = []
+            _log(f"Parsed structured verdict: {verdict}, issues: {issues}")
+        except (json.JSONDecodeError, AttributeError) as e:
+            _log(f"Failed to parse JSON verdict: {e}")
+            verdict = None
+
+    # Fallback to keyword heuristics if no structured verdict found
+    if verdict is None:
+        _log("No structured verdict found, falling back to keyword heuristics")
+        lower = response.lower()
+        has_failure = any(kw in lower for kw in fail_keywords)
+        has_resolution = any(kw in lower for kw in pass_keywords)
+        verdict = "fail" if (has_failure and not has_resolution) else "pass"
+
+    return (verdict, issues)
 
 
 # ---------------------------------------------------------------------------

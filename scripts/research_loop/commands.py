@@ -66,6 +66,77 @@ logger = logging.getLogger("pipeline")
 RESTART_EXIT_CODE = 77
 
 
+def _kill_worker_processes(
+    kill_arg: int | str,
+    procs: List[tuple[int, multiprocessing.Process, str, int, str]],
+    command_label: str,
+    token: str,
+    chat_id: str,
+    message_id: int,
+) -> List[tuple[int, multiprocessing.Process, str, int, str]]:
+    """Kill worker process(es) for /kill_q or /kill_self and send Telegram replies.
+
+    Args:
+        kill_arg: ``"all"`` to kill all (or single if only one), or an ``int`` request number.
+        procs: Current list of ``(req_number, Process, query, msg_id, model)`` tuples.
+        command_label: Human-readable label, e.g. ``"/q"`` or ``"/self"``.
+        token: Telegram bot token.
+        chat_id: Telegram chat ID.
+        message_id: Message ID to reply to.
+
+    Returns:
+        Updated *procs* list with killed entries removed.
+    """
+    alive = [e for e in procs if e[1].is_alive()]
+    kill_command = f"/kill_{command_label.lstrip('/')}"
+    handler_name = command_label.lstrip("/").capitalize()
+
+    if not alive:
+        send_telegram_reply(
+            token, chat_id, f"No {command_label} handlers running.",
+            reply_to_message_id=message_id,
+        )
+        return procs
+
+    if isinstance(kill_arg, int):
+        # Kill specific request by number
+        target = [e for e in alive if e[0] == kill_arg]
+        if target:
+            target[0][1].terminate()
+            target[0][1].join(timeout=10)
+            procs = [e for e in procs if e[0] != kill_arg]
+            send_telegram_reply(
+                token, chat_id, f"{handler_name} handler #{kill_arg} killed.",
+                reply_to_message_id=message_id,
+            )
+        else:
+            nums = ", ".join(f"#{e[0]}" for e in alive)
+            send_telegram_reply(
+                token, chat_id,
+                f"No {command_label} handler #{kill_arg}. Running: {nums}",
+                reply_to_message_id=message_id,
+            )
+    else:
+        # kill_arg == "all"
+        if len(alive) > 1:
+            nums = ", ".join(f"#{e[0]}" for e in alive)
+            send_telegram_reply(
+                token, chat_id,
+                f"Multiple {command_label} running ({nums}). Specify number: {kill_command} N",
+                reply_to_message_id=message_id,
+            )
+        else:
+            alive[0][1].terminate()
+            alive[0][1].join(timeout=10)
+            procs = [e for e in procs if e[0] != alive[0][0]]
+            send_telegram_reply(
+                token, chat_id, f"{handler_name} handler #{alive[0][0]} killed.",
+                reply_to_message_id=message_id,
+            )
+
+    return procs
+
+
 async def run_telegram_command_loop(
     args,
     workdir: str,
@@ -296,95 +367,17 @@ async def run_telegram_command_loop(
             kill_q_arg = parse_kill_q_command(text)
             if kill_q_arg is not None:
                 cmd_log.log_simple_command("/kill_q", text, message_id, user_id)
-                alive_q_procs = [e for e in q_procs if e[1].is_alive()]
-                if not alive_q_procs:
-                    send_telegram_reply(
-                        token, chat_id, "No /q handlers running.",
-                        reply_to_message_id=message_id,
-                    )
-                elif isinstance(kill_q_arg, int):
-                    # Kill specific request by number
-                    target = [e for e in alive_q_procs if e[0] == kill_q_arg]
-                    if target:
-                        target[0][1].terminate()
-                        target[0][1].join(timeout=10)
-                        q_procs = [e for e in q_procs if e[0] != kill_q_arg]
-                        send_telegram_reply(
-                            token, chat_id, f"Q handler #{kill_q_arg} killed.",
-                            reply_to_message_id=message_id,
-                        )
-                    else:
-                        nums = ", ".join(f"#{e[0]}" for e in alive_q_procs)
-                        send_telegram_reply(
-                            token, chat_id,
-                            f"No /q handler #{kill_q_arg}. Running: {nums}",
-                            reply_to_message_id=message_id,
-                        )
-                else:
-                    # kill_q_arg == "all"
-                    if len(alive_q_procs) > 1:
-                        # Require specifying number when multiple running
-                        nums = ", ".join(f"#{e[0]}" for e in alive_q_procs)
-                        send_telegram_reply(
-                            token, chat_id,
-                            f"Multiple /q running ({nums}). Specify number: /kill_q N",
-                            reply_to_message_id=message_id,
-                        )
-                    else:
-                        alive_q_procs[0][1].terminate()
-                        alive_q_procs[0][1].join(timeout=10)
-                        q_procs = [e for e in q_procs if e[0] != alive_q_procs[0][0]]
-                        send_telegram_reply(
-                            token, chat_id, f"Q handler #{alive_q_procs[0][0]} killed.",
-                            reply_to_message_id=message_id,
-                        )
+                q_procs = _kill_worker_processes(
+                    kill_q_arg, q_procs, "/q", token, chat_id, message_id,
+                )
                 continue
 
             kill_self_arg = parse_kill_self_command(text)
             if kill_self_arg is not None:
                 cmd_log.log_simple_command("/kill_self", text, message_id, user_id)
-                alive_self_procs = [e for e in self_procs if e[1].is_alive()]
-                if not alive_self_procs:
-                    send_telegram_reply(
-                        token, chat_id, "No /self handlers running.",
-                        reply_to_message_id=message_id,
-                    )
-                elif isinstance(kill_self_arg, int):
-                    # Kill specific request by number
-                    target = [e for e in alive_self_procs if e[0] == kill_self_arg]
-                    if target:
-                        target[0][1].terminate()
-                        target[0][1].join(timeout=10)
-                        self_procs = [e for e in self_procs if e[0] != kill_self_arg]
-                        send_telegram_reply(
-                            token, chat_id, f"Self handler #{kill_self_arg} killed.",
-                            reply_to_message_id=message_id,
-                        )
-                    else:
-                        nums = ", ".join(f"#{e[0]}" for e in alive_self_procs)
-                        send_telegram_reply(
-                            token, chat_id,
-                            f"No /self handler #{kill_self_arg}. Running: {nums}",
-                            reply_to_message_id=message_id,
-                        )
-                else:
-                    # kill_self_arg == "all"
-                    if len(alive_self_procs) > 1:
-                        # Require specifying number when multiple running
-                        nums = ", ".join(f"#{e[0]}" for e in alive_self_procs)
-                        send_telegram_reply(
-                            token, chat_id,
-                            f"Multiple /self running ({nums}). Specify number: /kill_self N",
-                            reply_to_message_id=message_id,
-                        )
-                    else:
-                        alive_self_procs[0][1].terminate()
-                        alive_self_procs[0][1].join(timeout=10)
-                        self_procs = [e for e in self_procs if e[0] != alive_self_procs[0][0]]
-                        send_telegram_reply(
-                            token, chat_id, f"Self handler #{alive_self_procs[0][0]} killed.",
-                            reply_to_message_id=message_id,
-                        )
+                self_procs = _kill_worker_processes(
+                    kill_self_arg, self_procs, "/self", token, chat_id, message_id,
+                )
                 continue
 
             if parse_status_command(text):

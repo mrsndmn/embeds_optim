@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import re
-
 from ..base import (
     PipelineContext,
     PipelineStage,
     StageResult,
     StageStatus,
-    logger,
+    parse_stage_verdict,
 )
 
 
@@ -31,53 +28,13 @@ class TestingStage(PipelineStage):
         response, final_output = await ctx.agent.test_changes(slug)
         ctx.log_action(f"Testing stage output:\n{response}")
 
-        # Try to parse structured JSON verdict first
-        verdict = None
-        issues = []
-
-        # Look for JSON block in response
-        json_match = re.search(
-            r'```json\s*(\{.*?\})\s*```',
+        verdict, issues = parse_stage_verdict(
             response,
-            re.DOTALL | re.IGNORECASE
+            fail_keywords=("failed", "error", "traceback", "syntax error"),
+            pass_keywords=("fixed", "all passed", "tests pass", "imports ok"),
+            log_action=ctx.log_action,
         )
-        if not json_match:
-            # Try without code fence
-            json_match = re.search(
-                r'\{[\s\n]*"verdict"[\s\n]*:[\s\S]*?\}',
-                response,
-                re.IGNORECASE
-            )
 
-        if json_match:
-            try:
-                json_str = json_match.group(1) if json_match.lastindex else json_match.group(0)
-                data = json.loads(json_str)
-                verdict = data.get("verdict", "").lower()
-                issues = data.get("issues", [])
-                if not isinstance(issues, list):
-                    issues = []
-                ctx.log_action(f"Parsed structured verdict: {verdict}, issues: {issues}")
-            except (json.JSONDecodeError, AttributeError) as e:
-                ctx.log_action(f"Failed to parse JSON verdict: {e}")
-                verdict = None
-
-        # Fallback to keyword heuristics if no structured verdict found
-        if verdict is None:
-            ctx.log_action("No structured verdict found, falling back to keyword heuristics")
-            lower = response.lower()
-            has_failure = any(
-                kw in lower
-                for kw in ("failed", "error", "traceback", "syntax error")
-            )
-            # But also check for resolution keywords
-            has_resolution = any(
-                kw in lower
-                for kw in ("fixed", "all passed", "tests pass", "imports ok")
-            )
-            verdict = "fail" if (has_failure and not has_resolution) else "pass"
-
-        # Determine status based on verdict
         if verdict == "fail":
             issue_summary = "; ".join(issues) if issues else "unspecified issues"
             return StageResult(
