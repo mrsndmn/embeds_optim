@@ -26,6 +26,8 @@ logger = logging.getLogger("pipeline")
 CMD_EXPERIMENT_CHANGES = "/experiment_changes"
 # Ask the agent a question about experiment report or codebase
 CMD_Q = "/q"
+# Ask the agent to modify its own code in scripts/research_loop
+CMD_SELF = "/self"
 # Show help for bot commands
 CMD_HELP = "/help"
 # Kill the running /experiment_changes handler and clear its state
@@ -761,6 +763,15 @@ def parse_q_command(text: str) -> Optional[str]:
     return rest
 
 
+def parse_self_command(text: str) -> Optional[str]:
+    """If text is /self <query>, return the query; else None."""
+    t = text.strip()
+    if not t.startswith(CMD_SELF):
+        return None
+    rest = t[len(CMD_SELF) :].strip()
+    return rest
+
+
 def parse_kill_command(text: str) -> bool:
     """True if text is /kill or /kill ..."""
     t = text.strip()
@@ -870,6 +881,7 @@ HELP_MESSAGE = """\
 /experiment_list — list experiment slugs (experiments/*.md)
 /experiment_changes <description> — request changes and rerun the pipeline (planning → … → analysis)
 /q <question> — ask the agent any question about the experiment report or codebase
+/self <query> — ask the agent to modify its own code (scripts/research_loop)
 /model opus | sonnet — switch Claude code agent model (affects next pipeline and /q)
 /restart — exit the bot so a supervisor can restart it (run under supervisor for this to work)
 /disable_stage <stage> — disable a pipeline stage (skipped on next run)

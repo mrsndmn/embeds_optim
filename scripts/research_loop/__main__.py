@@ -58,6 +58,7 @@ from .telegram_notify import (
     parse_restart_command,
     parse_s3_backup_command,
     parse_s3_backup_list_command,
+    parse_self_command,
     parse_status_command,
     send_telegram_reply,
     send_telegram_reply_html,
@@ -397,6 +398,53 @@ def run_q_worker(
         )
     except Exception as exc:
         logging.getLogger("pipeline").exception("Q worker failed: %s", exc)
+        send_telegram_reply(
+            telegram_token,
+            telegram_chat_id,
+            f"Error: {exc!s}",
+            reply_to_message_id=message_id,
+        )
+    finally:
+        asyncio.run(ctx.agent.close_session())
+
+
+def run_self_worker(
+    workdir: str,
+    python_executable: str,
+    query: str,
+    message_id: int,
+    telegram_token: str,
+    telegram_chat_id: str,
+    claude_model: str = "sonnet",
+) -> None:
+    """Process entry point: handle /self command for self-modification of research_loop code (picklable)."""
+    setup_logging(verbose=True)
+    ctx = PipelineContext(
+        workdir=workdir,
+        python_executable=python_executable,
+        experiment_changes="",
+    )
+    ctx.agent = AgentHelper(
+        workdir=workdir,
+        python_executable=python_executable,
+        experiment_changes="",
+        model=claude_model,
+    )
+    try:
+        response = asyncio.run(
+            ctx.agent.self_modify_code(
+                query,
+                langfuse_context={"operation": "telegram_self"},
+            ),
+        )
+        send_telegram_reply_markdown(
+            telegram_token,
+            telegram_chat_id,
+            response or "(no response)",
+            reply_to_message_id=message_id,
+        )
+    except Exception as exc:
+        logging.getLogger("pipeline").exception("Self worker failed: %s", exc)
         send_telegram_reply(
             telegram_token,
             telegram_chat_id,
@@ -1366,6 +1414,34 @@ async def async_main() -> None:
                                 workdir,
                                 python_executable,
                                 question,
+                                message_id,
+                                token,
+                                chat_id,
+                                _model,
+                            ),
+                        )
+                        q_proc.start()
+                    continue
+
+                self_query = parse_self_command(text)
+                if self_query is not None:
+                    if q_proc is not None and q_proc.is_alive():
+                        send_telegram_reply(
+                            token, chat_id,
+                            "A /q or /self is already running. Use /kill_q to stop it.",
+                            reply_to_message_id=message_id,
+                        )
+                    else:
+                        set_message_reaction(token, chat_id, message_id)
+                        logger.info("Received /self: %s", self_query[:200])
+                        _state = PipelineState.load(workdir)
+                        _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
+                        q_proc = multiprocessing.Process(
+                            target=run_self_worker,
+                            args=(
+                                workdir,
+                                python_executable,
+                                self_query,
                                 message_id,
                                 token,
                                 chat_id,

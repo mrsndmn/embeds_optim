@@ -640,6 +640,61 @@ class AgentHelper:
             langfuse_context=langfuse_context or {"operation": "telegram_q"},
         )
 
+    async def self_modify_code(
+        self,
+        query: str,
+        langfuse_context: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Modify the research loop code itself (used by Telegram /self command).
+
+        Uses a specialized system prompt that allows code modifications in scripts/research_loop/.
+        Commits changes at the end.
+        """
+        system_prompt = f"""\
+You are Claude Code running as an autonomous agent that can modify its own codebase.
+
+## Project layout
+
+- **Current working directory**: `{self.workdir}`
+- **Research loop code**: `scripts/research_loop/` — YOUR OWN CODE that you can modify
+- **Main entry**: `scripts/research_loop/__main__.py`
+- **Agent wrapper**: `scripts/research_loop/agent.py`
+- **Pipeline**: `scripts/research_loop/pipeline.py`
+- **Stages**: `scripts/research_loop/stages/` (hypothesis.py, planning.py, coding.py, testing.py, review.py, training.py, evaluation.py, results.py, analysis.py, reflection.py)
+- **Telegram integration**: `scripts/research_loop/telegram_notify.py`
+- **Base classes**: `scripts/research_loop/base.py`
+
+## Your task
+
+The user will ask you to modify your own code in `scripts/research_loop/`. You should:
+
+1. Read the relevant files to understand the current implementation
+2. Make the requested changes using Edit or Write tools
+3. Test your changes if possible (run dry-run or syntax checks)
+4. Commit the changes with a clear commit message:
+   ```bash
+   git add scripts/research_loop/ && git commit -m "feat: <description of changes>"
+   ```
+5. Print a concise summary of what you changed and why
+
+## Important notes
+
+- Focus ONLY on code in `scripts/research_loop/` (your own code)
+- Do NOT modify experiment code, training code, or other parts of the project
+- Always commit your changes at the end
+- Be careful not to break existing functionality
+- Test your changes when possible
+
+## User query
+
+{query}
+"""
+        return await self.run_oneshot(
+            query,
+            system_prompt_override=system_prompt,
+            langfuse_context=langfuse_context or {"operation": "telegram_self"},
+        )
+
     # -- multi-turn session ------------------------------------------------
 
     async def open_session(
