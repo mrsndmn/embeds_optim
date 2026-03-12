@@ -34,10 +34,16 @@ class JobProgressCallback(TrainerCallback):
         return seconds_per_step * remaining_steps
 
     def _persist_payload(self, payload: dict[str, Any]) -> None:
-        self.output_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp_file = self.output_file.with_suffix(self.output_file.suffix + ".tmp")
-        tmp_file.write_text(json.dumps(payload, ensure_ascii=True, indent=2), encoding="utf-8")
-        os.replace(tmp_file, self.output_file)
+        try:
+            self.output_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = self.output_file.with_suffix(self.output_file.suffix + ".tmp")
+            tmp_file.write_text(json.dumps(payload, ensure_ascii=True, indent=2), encoding="utf-8")
+            os.replace(tmp_file, self.output_file)
+        except (OSError, FileNotFoundError) as e:
+            # Silently handle file write errors in distributed training to avoid crashes
+            # This can happen if multiple ranks try to write simultaneously or if the
+            # directory cannot be created due to permissions/NFS issues
+            pass
 
     def _build_payload(self, state: TrainerState, logs: dict[str, Any]) -> dict[str, Any]:
         eta_seconds = self._estimate_remaining_seconds(state)
