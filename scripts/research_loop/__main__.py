@@ -49,6 +49,7 @@ from .telegram_notify import (
     parse_experiment_command,
     parse_experiment_list_command,
     parse_help_command,
+    parse_jobs_list_command,
     parse_kill_command,
     parse_kill_q_command,
     parse_kill_self_command,
@@ -636,6 +637,96 @@ def _kill_s3_backups(state: PipelineState) -> tuple[int, list[int]]:
             except OSError:
                 alive.append(pid)
     return killed, alive
+
+
+def _fetch_jobs_list(
+    profile: str,
+    limit: int = 10,
+    filter_str: str = "",
+) -> tuple[bool, str]:
+    """Fetch list of recent MLS jobs and render as markdown table.
+
+    Returns (success, message_or_table).
+    """
+    try:
+        from mls.manager.job.utils import list_jobs
+    except ImportError:
+        return False, "Error: mls library not available"
+
+    try:
+        # Fetch jobs from MLS
+        jobs = list_jobs(client_profile=profile, limit=limit * 3)  # Fetch more to allow filtering
+
+        # Apply filter if provided (substring match on description or job name)
+        if filter_str:
+            filtered = []
+            filter_lower = filter_str.lower()
+            for job in jobs:
+                desc = (job.get("description") or "").lower()
+                name = (job.get("name") or "").lower()
+                if filter_lower in desc or filter_lower in name:
+                    filtered.append(job)
+            jobs = filtered
+
+        # Limit to requested number
+        jobs = jobs[:limit]
+
+        if not jobs:
+            msg = f"No jobs found"
+            if filter_str:
+                msg += f" matching filter '{filter_str}'"
+            return True, msg
+
+        # Build markdown table
+        lines = ["| Job Name | Status | Started | Duration | Description | GPUs |"]
+        lines.append("|----------|--------|---------|----------|-------------|------|")
+
+        for job in jobs:
+            name = job.get("name", "—")
+            status = job.get("status", "—")
+
+            # Start time
+            started = job.get("start_time") or job.get("created_at") or "—"
+            if started != "—":
+                # Try to format nicely (assume ISO format)
+                try:
+                    from datetime import datetime
+                    dt = datetime.fromisoformat(started.replace("Z", "+00:00"))
+                    started = dt.strftime("%Y-%m-%d %H:%M")
+                except Exception:
+                    # Keep as is if parsing fails
+                    if len(started) > 16:
+                        started = started[:16]
+
+            # Duration
+            duration = "—"
+            if job.get("duration"):
+                try:
+                    dur_sec = int(job["duration"])
+                    h, rem = divmod(dur_sec, 3600)
+                    m, s = divmod(rem, 60)
+                    duration = f"{h}h{m}m" if h > 0 else f"{m}m{s}s"
+                except Exception:
+                    duration = str(job["duration"])
+
+            # Description (truncate to 80 chars)
+            desc = job.get("description", "")
+            if len(desc) > 80:
+                desc = desc[:77] + "..."
+            if not desc:
+                desc = "—"
+
+            # GPU count
+            gpus = job.get("num_gpus") or job.get("gpus") or "—"
+
+            lines.append(f"| {name} | {status} | {started} | {duration} | {desc} | {gpus} |")
+
+        table = "\n".join(lines)
+        return True, table
+
+    except Exception as exc:
+        logger.exception("Error fetching jobs list: %s", exc)
+        return False, f"Error fetching jobs: {exc}"
 
 
 def _format_status(
@@ -1475,6 +1566,27 @@ async def async_main() -> None:
                     )
                     continue
 
+                jobs_list_args = parse_jobs_list_command(text)
+                if jobs_list_args is not None:
+                    limit, filter_str = jobs_list_args
+                    ok, result = _fetch_jobs_list(args.profile, limit, filter_str)
+                    if not ok:
+                        send_telegram_reply(
+                            token,
+                            chat_id,
+                            result,
+                            reply_to_message_id=message_id,
+                        )
+                    else:
+                        # Send as markdown table (will be rendered as image by send_telegram_reply_markdown)
+                        send_telegram_reply_markdown(
+                            token,
+                            chat_id,
+                            result,
+                            reply_to_message_id=message_id,
+                        )
+                    continue
+
                 if parse_s3_backup_command(text):
                     state = _ensure_state_for_slug(workdir, current_experiment_slug)
                     running_backups = _collect_running_s3_backups(state)
@@ -1543,6 +1655,17 @@ async def async_main() -> None:
 
                 question = parse_q_command(text)
                 if question is not None:
+                    # Check for duplicate running q command with same description
+                    alive_q_procs = [e for e in q_procs if e[1].is_alive()]
+                    duplicate = next((e for e in alive_q_procs if e[2] == question), None)
+                    if duplicate:
+                        send_telegram_reply(
+                            token, chat_id,
+                            f"Q handler #{duplicate[0]} is already running with the same query. "
+                            "Wait for it to finish or use /kill_q to stop it first.",
+                            reply_to_message_id=message_id,
+                        )
+                        continue
                     set_message_reaction(token, chat_id, message_id)
                     q_counter += 1
                     logger.info("Received /q #%d: %s", q_counter, question[:200])
@@ -1566,6 +1689,17 @@ async def async_main() -> None:
 
                 self_query = parse_self_command(text)
                 if self_query is not None:
+                    # Check for duplicate running self command with same description
+                    alive_self_procs = [e for e in self_procs if e[1].is_alive()]
+                    duplicate = next((e for e in alive_self_procs if e[2] == self_query), None)
+                    if duplicate:
+                        send_telegram_reply(
+                            token, chat_id,
+                            f"Self handler #{duplicate[0]} is already running with the same query. "
+                            "Wait for it to finish or use /kill_self to stop it first.",
+                            reply_to_message_id=message_id,
+                        )
+                        continue
                     set_message_reaction(token, chat_id, message_id)
                     self_counter += 1
                     logger.info("Received /self #%d: %s", self_counter, self_query[:200])
