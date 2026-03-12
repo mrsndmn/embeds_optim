@@ -754,6 +754,8 @@ def _fetch_jobs_list(
 def _fetch_gpu_instance_types(profile: str) -> tuple[bool, str]:
     """Fetch available GPU instance types from MLS and render as markdown table.
 
+    Filters to show only a100.* instance types.
+
     Returns (success, message_or_table).
     """
     try:
@@ -770,18 +772,17 @@ def _fetch_gpu_instance_types(profile: str) -> tuple[bool, str]:
         if not instance_types:
             return True, "No instance types available"
 
-        # Sort by GPU count (extract from name or key), then by availability (count descending)
-        def sort_key(it):
-            # Extract GPU count from key (e.g., "a100.4gpu" -> 4, "cpu.8C.32G" -> 0)
-            key = it.get("key", "")
-            gpu_match = re.search(r"(\d+)gpu", key, re.IGNORECASE)
-            gpu_count = int(gpu_match.group(1)) if gpu_match else 0
-            # Sort by: GPU count desc, then availability desc
-            return (-gpu_count, -it.get("count", 0))
+        # Filter to only a100.* instances
+        import fnmatch
+        instance_types = [
+            it for it in instance_types
+            if fnmatch.fnmatch(it.get("key", ""), "a100.*")
+        ]
 
-        instance_types.sort(key=sort_key)
+        if not instance_types:
+            return True, "No a100.* instance types available"
 
-        # Build markdown table
+        # Build markdown table (no sorting)
         lines = ["| Available | Instance Type | Name |"]
         lines.append("|----------:|:--------------|:-----|")
 
@@ -1668,6 +1669,7 @@ async def async_main() -> None:
                             chat_id,
                             result,
                             reply_to_message_id=message_id,
+                            highlight_max=False,
                         )
                     continue
 
@@ -1687,6 +1689,7 @@ async def async_main() -> None:
                             chat_id,
                             result,
                             reply_to_message_id=message_id,
+                            highlight_max=False,
                         )
                     continue
 

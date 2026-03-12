@@ -420,7 +420,7 @@ def send_stage_notification(
             content = segment.content
             # table
             try:
-                png_path = md_table_to_png(content, output_path=None)
+                png_path = md_table_to_png(content, output_path=None, highlight_max=True)
                 photo_resp = _send_telegram_photo(token, chat_id, png_path)
                 if photo_resp is not None:
                     all_responses.append(photo_resp)
@@ -599,11 +599,19 @@ def send_telegram_reply_markdown(
     chat_id: str,
     body: str,
     reply_to_message_id: Optional[int] = None,
+    highlight_max: bool = True,
 ) -> List[requests.Response]:
     """Send a markdown reply with the same logic as send_stage_notification.
 
     Splits body into text and table segments; tables are sent as PNG images,
     text is formatted for MarkdownV2 and split at TELEGRAM_TEXT_LIMIT.
+
+    Args:
+        token: Telegram bot token.
+        chat_id: Telegram chat ID.
+        body: Markdown content to send.
+        reply_to_message_id: Optional message ID to reply to.
+        highlight_max: If True, highlight cells with maximum values in tables.
     """
     body = (body or "").strip() or "(no response)"
     segments = _split_body_into_segments(body)
@@ -630,7 +638,7 @@ def send_telegram_reply_markdown(
         elif segment.kind == "table":
             content = segment.content
             try:
-                png_path = md_table_to_png(content, output_path=None)
+                png_path = md_table_to_png(content, output_path=None, highlight_max=highlight_max)
                 photo_resp = _send_telegram_photo(
                     token, chat_id, png_path,
                     reply_to_message_id=reply_to_message_id if first_message else None,

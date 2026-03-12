@@ -89,17 +89,11 @@ _TWEMOJI_SCRIPT = """
 <script src="https://twemoji.maxcdn.com/v/latest/twemoji.min.js" crossorigin="anonymous"></script>
 """
 
-_SCRIPT_BLOCK = """
-<script>
-(function() {
-  if (typeof twemoji !== 'undefined') {
-    twemoji.parse(document.body, { folder: '72x72', ext: '.png', className: 'emoji' });
-  }
-  var table = document.querySelector('table');
-  if (!table || !table.tBodies.length) return;
-  var rows = table.tBodies[0].rows;
-  var numCols = rows[0].cells.length;
-
+def _make_script_block(highlight_max: bool) -> str:
+    """Generate the JavaScript block with conditional highlighting logic."""
+    highlight_code = ""
+    if highlight_max:
+        highlight_code = """
   function isNumericalColumn(col) {
     var hasNumber = false;
     for (var r = 0; r < rows.length; r++) {
@@ -125,16 +119,28 @@ _SCRIPT_BLOCK = """
       if (values[r] === maxVal) rows[r].cells[col].classList.add('best');
     }
   }
+"""
 
-  if (table) {
+    return f"""
+<script>
+(function() {{
+  if (typeof twemoji !== 'undefined') {{
+    twemoji.parse(document.body, {{ folder: '72x72', ext: '.png', className: 'emoji' }});
+  }}
+  var table = document.querySelector('table');
+  if (!table || !table.tBodies.length) return;
+  var rows = table.tBodies[0].rows;
+  var numCols = rows[0].cells.length;
+{highlight_code}
+  if (table) {{
     var body = document.body;
     var tableWidth = table.scrollWidth;
     var margin = 2 * 16;
     var adaptiveWidth = tableWidth + margin;
     body.style.width = adaptiveWidth + 'px';
     body.style.maxWidth = '100%';
-  }
-})();
+  }}
+}})();
 </script>
 """
 
@@ -185,6 +191,7 @@ def md_table_to_png(
     md_content: str,
     output_path: Path | None = None,
     width: int = 2100,
+    highlight_max: bool = True,
 ) -> Path:
     """
     Convert a markdown table string to a PNG image file.
@@ -195,6 +202,7 @@ def md_table_to_png(
         md_content: Markdown table source (e.g. "| a | b |\\n|---|---|\\n| 1 | 2 |").
         output_path: Where to write the PNG. If None, a temporary file is used.
         width: Output image width in pixels.
+        highlight_max: If True, highlight cells with maximum values in numerical columns.
 
     Returns:
         Path to the created PNG file. Caller may read bytes or move/delete the file.
@@ -236,8 +244,9 @@ def md_table_to_png(
             if "</head>" in html_content:
                 html_content = html_content.replace("</head>", _STYLE_BLOCK + "</head>")
             if "</body>" in html_content:
+                script_block = _make_script_block(highlight_max)
                 html_content = html_content.replace(
-                    "</body>", _TWEMOJI_SCRIPT + _SCRIPT_BLOCK + "</body>"
+                    "</body>", _TWEMOJI_SCRIPT + script_block + "</body>"
                 )
             html_path.write_text(html_content, encoding="utf-8")
 
