@@ -377,7 +377,8 @@ def ru_vocab_experiments() -> list[dict]:
     - ru-giga and ru-tpro tokenizers
     - Embeddings-only training (with and without linear projection low_dim=2048)
     - Full model unfreeze (with and without linear projection low_dim=2048)
-    - All variants disable bias in embeddings linear projection
+    - LoRA (r=256, rsLoRA) with linear projection (low_dim=2048)
+    - All variants with projection disable bias in embeddings linear projection
     - Learning rate: 1e-4
     """
     experiment_group = "ru-vocab"
@@ -452,6 +453,18 @@ def ru_vocab_experiments() -> list[dict]:
             model_slug,
             2,  # smaller batch size for full unfreeze
             16,  # gradient_accumulation_steps = 16 to maintain total_batch_size=128
+            ["--embedding_low_dim 2048", "--embedding_linear_projection_bias false"],
+        ))
+
+        # LoRA (r=256, rsLoRA) WITH linear projection (low_dim=2048, no bias)
+        variants.append((
+            f"ft_{tokenizer_name}_lora_lp2048_nobias_lr1e4",
+            f"Llama 1B {tokenizer_name}, LoRA (r=256, rsLoRA) + LP(2048, no bias), lr=1e-4, 128k-tok",
+            "lora_with_linear_projection",
+            model_checkpoint,
+            model_slug,
+            4,  # LoRA allows larger batch size than full unfreeze
+            8,  # gradient_accumulation_steps = 8 to maintain total_batch_size=128
             ["--embedding_low_dim 2048", "--embedding_linear_projection_bias false"],
         ))
 
