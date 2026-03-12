@@ -494,6 +494,23 @@ class TestFinewebEduTranslatedRuDataset:
 class TestFullUnfreezeAndLoraModesForRuVocab:
     """Verify that optimized_params modes for ru-vocab work as expected."""
 
+    def test_embedding_linear_projection_bias_parameter_exists(self):
+        """embedding_linear_projection_bias parameter should be defined in MyTrainingArguments."""
+        from my.trainer.arguments import MyTrainingArguments
+        import dataclasses
+
+        # Check that the field exists
+        field_names = {f.name for f in dataclasses.fields(MyTrainingArguments)}
+        assert "embedding_linear_projection_bias" in field_names, (
+            "embedding_linear_projection_bias should be a field in MyTrainingArguments"
+        )
+
+        # Check that the default value is True
+        args = MyTrainingArguments(output_dir="test")
+        assert args.embedding_linear_projection_bias is True, (
+            "embedding_linear_projection_bias should default to True"
+        )
+
     def test_full_unfreeze_with_linear_projection_in_available_optimized_params(self):
         """'full_unfreeze_with_linear_projection' should be in AVAILABLE_OPTIMIZED_PARAMS."""
         from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS
