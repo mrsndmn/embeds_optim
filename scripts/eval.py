@@ -9,6 +9,7 @@ import numbers
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 import torch
 
@@ -171,18 +172,84 @@ def _filter_to_last_checkpoints(checkpoints: list[Path]) -> list[Path]:
     return sorted(by_parent.values())
 
 
+def _is_checkpoint_dir(path: Path) -> bool:
+    """Return True if path is a model checkpoint dir (has config.json or adapter_config.json for LoRA)."""
+    return path.is_dir() and ((path / "config.json").exists() or (path / "adapter_config.json").exists())
+
+
+def _is_lora_checkpoint(path: Path) -> bool:
+    """Return True if the checkpoint directory contains a PEFT/LoRA adapter (adapter_config.json)."""
+    return (path / "adapter_config.json").exists()
+
+
 def _discover_checkpoints(root: Path, model_filter=None) -> list[Path]:
-    """Traverse directory tree under root and collect all checkpoint dirs (checkpoint-* with config.json)."""
+    """Traverse directory tree under root and collect all checkpoint dirs (checkpoint-* with config.json or adapter_config.json)."""
     checkpoints = []
     if not root.is_dir():
         return checkpoints
     for path in root.rglob("checkpoint-*"):
-        if path.is_dir() and (path / "config.json").exists():
+        if _is_checkpoint_dir(path):
             path_resolved = path.resolve()
             if model_filter is not None and model_filter not in str(path_resolved):
                 continue
             checkpoints.append(path_resolved)
     return sorted(checkpoints)
+
+
+def _load_lora_model(checkpoint_path: Path):
+    """Load a LoRA checkpoint: load the base model, then apply the PEFT adapter and merge weights.
+
+    LoRA checkpoints contain adapter_config.json (with base_model_name_or_path) and
+    adapter_model.safetensors, but no config.json or full model weights. We:
+    1. Read adapter_config.json to find the base model path.
+    2. Load the base model via AutoModelForCausalLM (which picks up MyLlamaForCausalLM).
+    3. Load the LoRA adapter on top via PeftModel.from_pretrained.
+    4. Merge LoRA weights into the base model for efficient inference.
+    """
+    from peft import PeftModel
+
+    adapter_config_path = checkpoint_path / "adapter_config.json"
+    with open(adapter_config_path) as f:
+        adapter_cfg = json.load(f)
+
+    base_model_path = adapter_cfg.get("base_model_name_or_path")
+    if base_model_path is None:
+        raise ValueError(
+            f"adapter_config.json at {checkpoint_path} does not contain 'base_model_name_or_path'"
+        )
+
+    # Resolve relative paths (e.g. "artifacts/experiments/original_models/...") against project root
+    base_model_path = Path(base_model_path)
+    if not base_model_path.is_absolute():
+        # Try relative to the project root (cwd)
+        candidate = Path.cwd() / base_model_path
+        if candidate.exists():
+            base_model_path = candidate
+        else:
+            raise FileNotFoundError(
+                f"Base model path from adapter_config.json not found: {base_model_path} "
+                f"(also tried {candidate})"
+            )
+
+    print(f"[LoRA] Loading base model from: {base_model_path}")
+    base_model = AutoModelForCausalLM.from_pretrained(
+        str(base_model_path),
+        device_map="auto",
+        torch_dtype=torch.bfloat16,
+        attn_implementation="flash_attention_2",
+    )
+
+    print(f"[LoRA] Applying adapter from: {checkpoint_path}")
+    lora_model = PeftModel.from_pretrained(
+        base_model,
+        str(checkpoint_path),
+        torch_dtype=torch.bfloat16,
+    )
+
+    print("[LoRA] Merging adapter weights into base model")
+    merged_model = lora_model.merge_and_unload()
+
+    return merged_model
 
 
 def _apply_test_split_only():
@@ -348,10 +415,13 @@ def main() -> None:
                 continue
 
             if hf_model is None:
-                hf_model = AutoModelForCausalLM.from_pretrained(
-                    str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16,
-                    attn_implementation="flash_attention_2",
-                )
+                if _is_lora_checkpoint(model_checkpoint):
+                    hf_model = _load_lora_model(model_checkpoint)
+                else:
+                    hf_model = AutoModelForCausalLM.from_pretrained(
+                        str(model_checkpoint), device_map="auto", torch_dtype=torch.bfloat16,
+                        attn_implementation="flash_attention_2",
+                    )
                 print("hf_model", type(hf_model), "effective_benchmarks", effective_benchmarks)
 
             evaluation_tracker = NoopEvaluationTracker()
@@ -377,14 +447,39 @@ def main() -> None:
             )
             model = TransformersModel.from_model(hf_model, config)
 
-            pipeline = Pipeline(
-                model=model,
-                pipeline_parameters=pipeline_params,
-                evaluation_tracker=evaluation_tracker,
-                tasks=benchmark,
-                # max_samples=1,
-            )
-            results = pipeline.evaluate()
+            # Retry loop for transient network errors (e.g. httpx.ReadTimeout during dataset download)
+            max_retries = 3
+            for attempt in range(1, max_retries + 1):
+                try:
+                    pipeline = Pipeline(
+                        model=model,
+                        pipeline_parameters=pipeline_params,
+                        evaluation_tracker=evaluation_tracker,
+                        tasks=benchmark,
+                        # max_samples=1,
+                    )
+                    results = pipeline.evaluate()
+                    break
+                except (ConnectionError, TimeoutError, OSError) as exc:
+                    if attempt < max_retries:
+                        wait = 30 * attempt
+                        print(f"[RETRY] Attempt {attempt}/{max_retries} failed for {benchmark}: {exc}. Retrying in {wait}s...")
+                        time.sleep(wait)
+                    else:
+                        raise
+                except Exception as exc:
+                    # Catch httpx/httpcore timeout errors that don't inherit from stdlib
+                    exc_name = type(exc).__name__
+                    if "Timeout" in exc_name or "ReadTimeout" in exc_name or "ConnectError" in exc_name:
+                        if attempt < max_retries:
+                            wait = 30 * attempt
+                            print(f"[RETRY] Attempt {attempt}/{max_retries} failed for {benchmark}: {exc}. Retrying in {wait}s...")
+                            time.sleep(wait)
+                        else:
+                            raise
+                    else:
+                        raise
+
             pipeline.show_results()
             full_results = pipeline.get_results()
 

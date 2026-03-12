@@ -42,13 +42,18 @@ def _filter_to_last_checkpoints(checkpoints: List[Path]) -> List[Path]:
     return sorted(by_parent.values())
 
 
+def _is_checkpoint_dir(path: Path) -> bool:
+    """Return True if path is a model checkpoint dir (has config.json or adapter_config.json for LoRA)."""
+    return path.is_dir() and ((path / "config.json").exists() or (path / "adapter_config.json").exists())
+
+
 def _discover_checkpoints(root: Path, model_filter=None) -> List[Path]:
-    """Traverse directory tree under root and collect all checkpoint dirs (checkpoint-* with config.json)."""
+    """Traverse directory tree under root and collect all checkpoint dirs (checkpoint-* with config.json or adapter_config.json)."""
     checkpoints = []
     if not root.is_dir():
         return checkpoints
     for path in root.rglob("checkpoint-*"):
-        if path.is_dir() and (path / "config.json").exists():
+        if _is_checkpoint_dir(path):
             path_resolved = path.resolve()
             if model_filter is not None and model_filter not in str(path_resolved):
                 continue
