@@ -1168,6 +1168,13 @@ async def async_main() -> None:
                 ),
             )
             experiment_proc.start()
+            # Send /status-like message on startup resume
+            if token and chat_id:
+                status_text = _format_status(
+                    workdir, experiment_proc, q_procs, self_procs, current_experiment_slug, args.profile,
+                )
+                status_text = "🔄 <b>Bot restarted — resuming pipeline</b>\n\n" + status_text
+                send_telegram_reply_html(token, chat_id, status_text)
         elif (
             startup_state is not None
             and _state_indicates_in_progress(startup_state)
@@ -1183,6 +1190,14 @@ async def async_main() -> None:
             startup_state.current_attempt = 1
             startup_state.pending_jobs = []
             startup_state.save(workdir)
+
+        # Send /status-like message on startup when no pipeline was resumed
+        if experiment_proc is None and token and chat_id:
+            status_text = _format_status(
+                workdir, experiment_proc, q_procs, self_procs, current_experiment_slug, args.profile,
+            )
+            status_text = "🔄 <b>Bot restarted</b>\n\n" + status_text
+            send_telegram_reply_html(token, chat_id, status_text)
 
         # Prime offset so we only process messages sent after pipeline started
         offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
