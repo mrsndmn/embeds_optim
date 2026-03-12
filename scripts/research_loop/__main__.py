@@ -1661,6 +1661,25 @@ async def async_main() -> None:
                         )
                     continue
 
+                if parse_gpus_command(text):
+                    ok, result = _fetch_gpu_instance_types(args.profile)
+                    if not ok:
+                        send_telegram_reply(
+                            token,
+                            chat_id,
+                            result,
+                            reply_to_message_id=message_id,
+                        )
+                    else:
+                        # Send as markdown table (will be rendered as image)
+                        send_telegram_reply_markdown(
+                            token,
+                            chat_id,
+                            result,
+                            reply_to_message_id=message_id,
+                        )
+                    continue
+
                 if parse_s3_backup_command(text):
                     state = _ensure_state_for_slug(workdir, current_experiment_slug)
                     running_backups = _collect_running_s3_backups(state)
