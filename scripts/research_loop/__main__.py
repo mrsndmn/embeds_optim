@@ -1114,11 +1114,13 @@ async def async_main() -> None:
         logger.info("Current experiment: %s", current_experiment_slug)
 
         # If state file indicates pipeline was in progress (e.g. bot restarted), resume it
+        # only if there were experiment changes requested
         startup_state = PipelineState.load(workdir)
         if (
             startup_state is not None
             and _state_indicates_in_progress(startup_state)
             and startup_state.experiment_slug == current_experiment_slug
+            and startup_state.experiment_changes.strip()  # Only resume if changes were requested
         ):
             logger.info(
                 "Resuming in-progress pipeline on startup: experiment=%s current_stage=%s",
@@ -1146,6 +1148,21 @@ async def async_main() -> None:
                 ),
             )
             experiment_proc.start()
+        elif (
+            startup_state is not None
+            and _state_indicates_in_progress(startup_state)
+            and startup_state.experiment_slug == current_experiment_slug
+            and not startup_state.experiment_changes.strip()
+        ):
+            logger.info(
+                "Clearing stale in-progress state on startup (no experiment changes): experiment=%s",
+                startup_state.experiment_slug,
+            )
+            # Clear the state since there were no changes requested
+            startup_state.current_stage = None
+            startup_state.current_attempt = 1
+            startup_state.pending_jobs = []
+            startup_state.save(workdir)
 
         # Prime offset so we only process messages sent after pipeline started
         offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
