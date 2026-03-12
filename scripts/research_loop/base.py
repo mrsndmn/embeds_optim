@@ -411,17 +411,47 @@ class PipelineStage(ABC):
         ...
 
     def _run_subprocess(
-        self, cmd: List[str], ctx: PipelineContext,
+        self, cmd: List[str], ctx: PipelineContext, timeout: int = 600,
     ) -> subprocess.CompletedProcess:
-        """Run a subprocess with PYTHONPATH=./src inside the project workdir."""
+        """Run a subprocess with PYTHONPATH=./src inside the project workdir.
+
+        Args:
+            cmd: Command and arguments to execute.
+            ctx: Pipeline context for workdir and environment.
+            timeout: Maximum execution time in seconds (default: 600s / 10 minutes).
+                     Long enough for scripts to launch jobs and print output,
+                     but short enough to detect hangs. Stages that need longer
+                     can pass a custom timeout value.
+
+        Returns:
+            CompletedProcess with return code, stdout, stderr.
+            If timeout occurs, returns a CompletedProcess with returncode=124
+            (standard timeout exit code) and error message in stderr.
+        """
         env = os.environ.copy()
         env["PYTHONPATH"] = os.path.join(ctx.workdir, "src")
-        logger.info("Running: %s", " ".join(cmd))
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, cwd=ctx.workdir, env=env,
-        )
-        if result.stdout:
-            logger.debug("stdout:\n%s", result.stdout)
-        if result.stderr:
-            logger.debug("stderr:\n%s", result.stderr)
-        return result
+        logger.info("Running: %s (timeout=%ds)", " ".join(cmd), timeout)
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, cwd=ctx.workdir, env=env, timeout=timeout,
+            )
+            if result.stdout:
+                logger.debug("stdout:\n%s", result.stdout)
+            if result.stderr:
+                logger.debug("stderr:\n%s", result.stderr)
+            return result
+        except subprocess.TimeoutExpired as e:
+            logger.error("Subprocess timed out after %d seconds: %s", timeout, " ".join(cmd))
+            # Return a CompletedProcess-like object with timeout error
+            # Use exit code 124 (standard timeout exit code used by GNU timeout command)
+            timeout_msg = f"ERROR: Subprocess timed out after {timeout} seconds.\nCommand: {' '.join(cmd)}\n"
+            if e.stdout:
+                timeout_msg += f"\nPartial stdout:\n{e.stdout.decode() if isinstance(e.stdout, bytes) else e.stdout}"
+            if e.stderr:
+                timeout_msg += f"\nPartial stderr:\n{e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr}"
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=124,
+                stdout=e.stdout.decode() if isinstance(e.stdout, bytes) and e.stdout else "",
+                stderr=timeout_msg,
+            )
