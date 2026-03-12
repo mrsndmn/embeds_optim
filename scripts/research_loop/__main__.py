@@ -806,12 +806,19 @@ def _fetch_gpu_instance_types(profile: str) -> tuple[bool, str]:
 def _format_status(
     workdir: str,
     experiment_proc: Optional[multiprocessing.Process],
-    q_procs: List[tuple[int, multiprocessing.Process, str, int]],
-    self_procs: List[tuple[int, multiprocessing.Process, str, int]],
+    experiment_model: str,
+    q_procs: List[tuple[int, multiprocessing.Process, str, int, str]],
+    self_procs: List[tuple[int, multiprocessing.Process, str, int, str]],
     experiment_slug: str,
     profile: str,
 ) -> str:
-    """Build /status message as HTML: active tasks, stage progress, q state, self state, git info."""
+    """Build /status message as HTML: active tasks, stage progress, q state, self state, git info.
+
+    Args:
+        experiment_model: Claude model used by the experiment worker process
+        q_procs: List of (req_num, process, query_text, message_id, model)
+        self_procs: List of (req_num, process, query_text, message_id, model)
+    """
     lines: List[str] = []
     state_for_backup = PipelineState.load(workdir)
 
@@ -840,6 +847,7 @@ def _format_status(
                 _row("Pipeline", "running", code_value=False)
                 + f" · stage <code>{_escape_html(stage_name)}</code>"
                 + f" · attempt {state.current_attempt}{elapsed}"
+                + f" · model <code>{_escape_html(experiment_model)}</code>"
             )
             lines.append(_row("Experiment", state.experiment_slug))
             if state.experiment_changes:
@@ -857,7 +865,7 @@ def _format_status(
         lines.append(_row("Experiment", experiment_slug))
 
     claude = state_for_backup.claude_model if state_for_backup else "sonnet (default)"
-    lines.append(_row("Claude", claude))
+    lines.append(_row("Claude", claude) + " (default for new processes)")
 
     def _iter_string_values(data: Any) -> List[str]:
         out: List[str] = []
@@ -951,18 +959,18 @@ def _format_status(
     alive_q = [e for e in q_procs if e[1].is_alive()]
     if alive_q:
         lines.append(_row("Q handler", f"running ({len(alive_q)})", code_value=False))
-        for req_num, _proc, query_text, _mid in alive_q:
+        for req_num, _proc, query_text, _mid, model in alive_q:
             truncated = query_text[:80] + ("…" if len(query_text) > 80 else "")
-            lines.append(f"  · #{req_num} <code>{_escape_html(truncated)}</code>")
+            lines.append(f"  · #{req_num} <code>{_escape_html(truncated)}</code> · model <code>{_escape_html(model)}</code>")
     else:
         lines.append(_row("Q handler", "idle", code_value=False))
 
     alive_self = [e for e in self_procs if e[1].is_alive()]
     if alive_self:
         lines.append(_row("Self handler", f"running ({len(alive_self)})", code_value=False))
-        for req_num, _proc, query_text, _mid in alive_self:
+        for req_num, _proc, query_text, _mid, model in alive_self:
             truncated = query_text[:80] + ("…" if len(query_text) > 80 else "")
-            lines.append(f"  · #{req_num} <code>{_escape_html(truncated)}</code>")
+            lines.append(f"  · #{req_num} <code>{_escape_html(truncated)}</code> · model <code>{_escape_html(model)}</code>")
     else:
         lines.append(_row("Self handler", "idle", code_value=False))
 
@@ -1288,9 +1296,10 @@ async def async_main() -> None:
 
         update_queue: Optional[multiprocessing.Queue] = None
         experiment_proc: Optional[multiprocessing.Process] = None
-        # Parallel /q and /self support: list of (req_number, process, query_text, message_id)
-        q_procs: List[tuple[int, multiprocessing.Process, str, int]] = []
-        self_procs: List[tuple[int, multiprocessing.Process, str, int]] = []
+        experiment_model: str = "sonnet"  # Track model used by experiment worker
+        # Parallel /q and /self support: list of (req_number, process, query_text, message_id, model)
+        q_procs: List[tuple[int, multiprocessing.Process, str, int, str]] = []
+        self_procs: List[tuple[int, multiprocessing.Process, str, int, str]] = []
         q_counter = 0  # monotonically increasing request number for /q
         self_counter = 0  # monotonically increasing request number for /self
 
@@ -1313,6 +1322,7 @@ async def async_main() -> None:
                 startup_state.current_stage,
             )
             update_queue = multiprocessing.Queue()
+            experiment_model = startup_state.claude_model
             experiment_proc = multiprocessing.Process(
                 target=run_experiment_worker,
                 args=(
@@ -1329,14 +1339,14 @@ async def async_main() -> None:
                     token,
                     chat_id,
                     True,  # resume_from_state
-                    startup_state.claude_model,
+                    experiment_model,
                 ),
             )
             experiment_proc.start()
             # Send /status-like message on startup resume
             if token and chat_id:
                 status_text = _format_status(
-                    workdir, experiment_proc, q_procs, self_procs, current_experiment_slug, args.profile,
+                    workdir, experiment_proc, experiment_model, q_procs, self_procs, current_experiment_slug, args.profile,
                 )
                 status_text = "🔄 <b>Bot restarted — resuming pipeline</b>\n\n" + status_text
                 send_telegram_reply_html(token, chat_id, status_text)
@@ -1359,7 +1369,7 @@ async def async_main() -> None:
         # Send /status-like message on startup when no pipeline was resumed
         if experiment_proc is None and token and chat_id:
             status_text = _format_status(
-                workdir, experiment_proc, q_procs, self_procs, current_experiment_slug, args.profile,
+                workdir, experiment_proc, experiment_model, q_procs, self_procs, current_experiment_slug, args.profile,
             )
             status_text = "🔄 <b>Bot restarted</b>\n\n" + status_text
             send_telegram_reply_html(token, chat_id, status_text)
@@ -1374,7 +1384,7 @@ async def async_main() -> None:
                 experiment_proc.join()
                 experiment_proc = None
             # Clean up finished /q processes
-            alive_q: List[tuple[int, multiprocessing.Process, str, int]] = []
+            alive_q: List[tuple[int, multiprocessing.Process, str, int, str]] = []
             for entry in q_procs:
                 if entry[1].is_alive():
                     alive_q.append(entry)
@@ -1382,7 +1392,7 @@ async def async_main() -> None:
                     entry[1].join()
             q_procs = alive_q
             # Clean up finished /self processes
-            alive_self: List[tuple[int, multiprocessing.Process, str, int]] = []
+            alive_self: List[tuple[int, multiprocessing.Process, str, int, str]] = []
             for entry in self_procs:
                 if entry[1].is_alive():
                     alive_self.append(entry)
@@ -1583,7 +1593,7 @@ async def async_main() -> None:
 
                 if parse_status_command(text):
                     status_text = _format_status(
-                        workdir, experiment_proc, q_procs, self_procs, current_experiment_slug, args.profile,
+                        workdir, experiment_proc, experiment_model, q_procs, self_procs, current_experiment_slug, args.profile,
                     )
                     send_telegram_reply_html(
                         token, chat_id, status_text,
@@ -1777,7 +1787,7 @@ async def async_main() -> None:
                         ),
                     )
                     proc.start()
-                    q_procs.append((q_counter, proc, question, message_id))
+                    q_procs.append((q_counter, proc, question, message_id, _model))
                     continue
 
                 self_query = parse_self_command(text)
@@ -1811,7 +1821,7 @@ async def async_main() -> None:
                         ),
                     )
                     proc.start()
-                    self_procs.append((self_counter, proc, self_query, message_id))
+                    self_procs.append((self_counter, proc, self_query, message_id, _model))
                     continue
 
                 desc = parse_experiment_changes_command(text)
@@ -1835,6 +1845,7 @@ async def async_main() -> None:
                         update_queue = multiprocessing.Queue()
                         _state = PipelineState.load(workdir)
                         _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
+                        experiment_model = _model  # Track model used by experiment worker
                         experiment_proc = multiprocessing.Process(
                             target=run_experiment_worker,
                             args=(
