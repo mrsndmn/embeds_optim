@@ -963,6 +963,64 @@ def parse_gpus_command(text: str) -> bool:
     return t == CMD_GPUS or t.startswith(CMD_GPUS + " ")
 
 
+def fetch_bot_username(token: str) -> Optional[str]:
+    """Call Telegram getMe API once to retrieve the bot username. Returns None on failure."""
+    url = f"https://api.telegram.org/bot{token}/getMe"
+    try:
+        resp = requests.get(url, timeout=10)
+        if resp.status_code != 200:
+            logger.warning("getMe returned %s: %s", resp.status_code, resp.text[:200])
+            return None
+        data = resp.json()
+        username = data.get("result", {}).get("username")
+        if username:
+            logger.info("Bot username from getMe: @%s", username)
+        return username
+    except (requests.RequestException, json.JSONDecodeError) as exc:
+        logger.warning("getMe failed: %s", exc)
+        return None
+
+
+# Module-level cached bot username (set once at startup via init_bot_username)
+_bot_username: Optional[str] = None
+
+
+def init_bot_username(token: str) -> Optional[str]:
+    """Fetch and cache the bot username. Should be called once at startup."""
+    global _bot_username
+    _bot_username = fetch_bot_username(token)
+    return _bot_username
+
+
+def get_cached_bot_username() -> Optional[str]:
+    """Return the cached bot username (set by init_bot_username)."""
+    return _bot_username
+
+
+def strip_bot_mention(text: str) -> str:
+    """Strip @bot_username suffix from Telegram commands.
+
+    Converts e.g. ``/restart@arkhipd_bot`` → ``/restart``,
+    ``/q@arkhipd_bot some question`` → ``/q some question``.
+
+    If the bot username is not cached (init_bot_username not called) or
+    the text does not contain a mention, returns text unchanged.
+    """
+    if _bot_username is None:
+        return text
+    suffix = f"@{_bot_username}"
+    t = text.strip()
+    # Only strip from the command part (first word)
+    if " " in t:
+        cmd_part, rest = t.split(" ", 1)
+        if cmd_part.endswith(suffix):
+            return cmd_part[: -len(suffix)] + " " + rest
+    else:
+        if t.endswith(suffix):
+            return t[: -len(suffix)]
+    return text
+
+
 def get_telegram_admin_user_ids() -> Set[str]:
     """Return set of Telegram user IDs allowed to run commands (from TELEGRAM_ADMIN_USER_ID)."""
     raw = os.environ.get("TELEGRAM_ADMIN_USER_ID", "").strip()

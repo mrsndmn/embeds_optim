@@ -33,6 +33,7 @@ from .telegram_notify import (
     get_telegram_admin_user_ids,
     get_updates,
     HELP_MESSAGE,
+    init_bot_username,
     parse_disable_stage_command,
     parse_enable_stage_command,
     parse_experiment_changes_command,
@@ -57,6 +58,7 @@ from .telegram_notify import (
     send_telegram_reply_html,
     send_telegram_reply_markdown,
     set_message_reaction,
+    strip_bot_mention,
 )
 from .workers import run_experiment_worker, run_q_worker, run_self_worker
 
@@ -149,6 +151,14 @@ async def run_telegram_command_loop(
     """
     token = os.environ.get("TELEGRAM_BOT_TOKEN") or ""
     chat_id = os.environ.get("TELEGRAM_CHAT_ID") or ""
+    # Fetch and cache bot username via getMe (once at startup) so we can
+    # strip @bot_username from commands like /restart@arkhipd_bot
+    if token:
+        bot_uname = init_bot_username(token)
+        if bot_uname:
+            logger.info("Bot username: @%s", bot_uname)
+        else:
+            logger.warning("Could not fetch bot username via getMe; @mention stripping disabled")
     admin_user_ids = get_telegram_admin_user_ids()
     if admin_user_ids:
         logger.info("Telegram command whitelist: %s", sorted(admin_user_ids))
@@ -278,10 +288,13 @@ async def run_telegram_command_loop(
             next_backup_check_at = time.monotonic() + backup_check_interval_sec
 
         offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
-        for text, message_id, user_id in messages:
+        for raw_text, message_id, user_id in messages:
             if admin_user_ids and str(user_id) not in admin_user_ids:
                 logger.debug("Ignoring message from non-admin user_id=%s", user_id)
                 continue
+
+            # Strip @bot_username from commands (e.g. /restart@arkhipd_bot -> /restart)
+            text = strip_bot_mention(raw_text)
 
             if parse_help_command(text):
                 cmd_log.log_simple_command("/help", text, message_id, user_id)
