@@ -62,7 +62,7 @@ def format_status(
                     pass
             stage_name = state.current_stage or "—"
             lines.append(
-                _row("Pipeline", "running", code_value=False)
+                "🔄 " + _row("Pipeline", "running", code_value=False)
                 + f" · stage <code>{_escape_html(stage_name)}</code>"
                 + f" · attempt {state.current_attempt}{elapsed}"
                 + f" · model <code>{_escape_html(experiment_model)}</code>"
@@ -76,10 +76,10 @@ def format_status(
             else:
                 lines.append(_row("Changes", "—", code_value=False))
         else:
-            lines.append(_row("Pipeline", "running", code_value=False))
+            lines.append("🔄 " + _row("Pipeline", "running", code_value=False))
             lines.append(_row("Experiment", experiment_slug))
     else:
-        lines.append(_row("Pipeline", "idle", code_value=False))
+        lines.append("💤 " + _row("Pipeline", "idle", code_value=False))
         lines.append(_row("Experiment", experiment_slug))
 
     claude = state_for_backup.claude_model if state_for_backup else "sonnet (default)"
@@ -153,7 +153,8 @@ def format_status(
         training_job_names = _collect_training_job_names(state_for_backup)
         if training_job_names:
             lines.append("")
-            lines.append(f"<b>Training jobs</b> ({len(training_job_names)} tracked)")
+            lines.append("")
+            lines.append(f"🎯 <b>Training jobs</b> ({len(training_job_names)} tracked)")
             tracker = JobTracker(profile=profile)
             for job_name in training_job_names:
                 try:
@@ -175,39 +176,43 @@ def format_status(
                     lines.append(f"  · <code>{j}</code> {_escape_html(raw_status)} · eta {_escape_html(eta)}")
 
     lines.append("")
+    lines.append("")
     alive_q = [e for e in q_procs if e[1].is_alive()]
     if alive_q:
-        lines.append(_row("Q handler", f"running ({len(alive_q)})", code_value=False))
+        lines.append("🤖 " + _row("Q handler", f"running ({len(alive_q)})", code_value=False))
         for req_num, _proc, query_text, _mid, model in alive_q:
             truncated = query_text[:80] + ("…" if len(query_text) > 80 else "")
             lines.append(f"  · #{req_num} <code>{_escape_html(truncated)}</code> · model <code>{_escape_html(model)}</code>")
     else:
-        lines.append(_row("Q handler", "idle", code_value=False))
+        lines.append("💤 " + _row("Q handler", "idle", code_value=False))
 
+    lines.append("")
     alive_self = [e for e in self_procs if e[1].is_alive()]
     if alive_self:
-        lines.append(_row("Self handler", f"running ({len(alive_self)})", code_value=False))
+        lines.append("🛠 " + _row("Self handler", f"running ({len(alive_self)})", code_value=False))
         for req_num, _proc, query_text, _mid, model in alive_self:
             truncated = query_text[:80] + ("…" if len(query_text) > 80 else "")
             lines.append(f"  · #{req_num} <code>{_escape_html(truncated)}</code> · model <code>{_escape_html(model)}</code>")
     else:
-        lines.append(_row("Self handler", "idle", code_value=False))
+        lines.append("💤 " + _row("Self handler", "idle", code_value=False))
 
+    lines.append("")
     from .s3_backup import collect_running_s3_backups
 
     if state_for_backup is not None:
         running_backups = collect_running_s3_backups(state_for_backup)
         if running_backups:
-            lines.append(_row("S3 backup", f"running ({len(running_backups)})", code_value=False))
+            lines.append("☁️ " + _row("S3 backup", f"running ({len(running_backups)})", code_value=False))
             for item in running_backups:
                 pid = item.get("pid", "—")
                 uri = _escape_html(str(item.get("s3_uri", "—")))
                 lines.append(f"  · pid <code>{pid}</code> {uri}")
         else:
-            lines.append(_row("S3 backup", "idle", code_value=False))
+            lines.append("💤 " + _row("S3 backup", "idle", code_value=False))
     else:
-        lines.append(_row("S3 backup", "idle", code_value=False))
+        lines.append("💤 " + _row("S3 backup", "idle", code_value=False))
 
+    lines.append("")
     lines.append("")
     try:
         rev = subprocess.check_output(
@@ -220,7 +225,7 @@ def format_status(
             cwd=workdir,
             text=True,
         ).strip()
-        lines.append(f"<b>Git</b> <code>{_escape_html(rev)}</code> (branch: <code>{_escape_html(branch)}</code>)")
+        lines.append(f"📦 <b>Git</b> <code>{_escape_html(rev)}</code> (branch: <code>{_escape_html(branch)}</code>)")
     except Exception:
-        lines.append(_row("Git", "—", code_value=False))
+        lines.append("📦 " + _row("Git", "—", code_value=False))
     return "\n".join(lines)
