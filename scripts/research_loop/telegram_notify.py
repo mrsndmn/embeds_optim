@@ -376,6 +376,8 @@ def send_stage_notification(
     """Send stage result to Telegram using TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
 
     Returns list of API responses (sendMessage/sendPhoto). Empty when skipped (no token/chat).
+
+    For training and evaluation stages: skips sending script logs when status is SUCCESS.
     """
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
@@ -392,6 +394,13 @@ def send_stage_notification(
     ]
     body = (result.final_output or result.output or "").strip()
     all_responses: List[requests.Response] = []
+
+    # For training and evaluation stages: don't send script logs when successful
+    if result.status == StageStatus.SUCCESS and stage_name in ("training", "evaluation"):
+        text = "\n".join(lines)
+        parts = _split_text_for_telegram(text, limit=TELEGRAM_TEXT_LIMIT - 12)
+        all_responses.extend(_send_telegram_text_parts(token, chat_id, parts, add_part_prefix=False))
+        return all_responses
 
     if result.status != StageStatus.SUCCESS or not body:
         text = "\n".join(lines)
