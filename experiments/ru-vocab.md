@@ -119,4 +119,4 @@ The lower learning rate experiments showed this direction has some potential but
 - 2025-03-07 Added projection-based variants for comparison.
 - 2025-03-08 Evaluation completed; catastrophic failure observed across all variants.
 - 2025-03-10 Added full model unfreeze experiments; results show complete model collapse (0.00 on most benchmarks).
-- 2025-03-13 Added Round 2 results (lr=1e-4, 5k steps, no-bias LP). Much better retention than Round 1. Added LoRA results (collapsed). Updated conclusions.
+- 2025-03-13 Added Round 2 results (lr=1e-4, 5k steps, no-bias LP). Much better retention than Round 1. Added LoRA results (collapsed). Updated conclusions. Final evaluation complete.
