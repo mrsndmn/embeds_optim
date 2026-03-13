@@ -133,6 +133,27 @@ def build_args() -> argparse.Namespace:
         help="Start from this stage (skip all stages before it).",
     )
 
+    # Multi-project configuration
+    parser.add_argument(
+        "--projects-file",
+        default=None,
+        help=(
+            "Path to projects.yaml or projects.json file defining all projects. "
+            "If not provided, checks for projects.yaml in script directory or RL_PROJECTS_FILE env var. "
+            "If no projects file exists, falls back to single-project mode from env vars."
+        ),
+    )
+    parser.add_argument(
+        "--project",
+        default=None,
+        help=(
+            "Select a single project from projects file (for CLI pipeline mode). "
+            "Use project ID (e.g. 'embeds_optim'). "
+            "If not specified in Telegram mode, all projects are managed. "
+            "If not specified in CLI mode, uses the only project or fails if multiple exist."
+        ),
+    )
+
     # Experiment context (required for pipeline; omit for --debug-job)
     parser.add_argument(
         "--experiment_slug",

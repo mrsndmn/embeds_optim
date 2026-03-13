@@ -7,10 +7,12 @@ import multiprocessing
 import os
 import sys
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from .base import PipelineContext, PipelineState, list_experiment_plans, setup_logging
+from .project_config import ProjectConfig, ProjectRegistry
 from .bot_state import (
     ensure_state_for_slug,
     load_bot_state,
@@ -66,6 +68,41 @@ logger = logging.getLogger("pipeline")
 
 # Exit code when /restart is requested; run under a supervisor that restarts on this code
 RESTART_EXIT_CODE = 77
+
+
+@dataclass
+class ProjectCommandState:
+    """Per-project state for the Telegram command loop.
+
+    Each project maintains its own experiment worker, q/self workers, and counters.
+    """
+
+    project_config: ProjectConfig
+    """The project configuration."""
+
+    experiment_proc: Optional[multiprocessing.Process] = None
+    """Currently running experiment worker process."""
+
+    update_queue: Optional[multiprocessing.Queue] = None
+    """Queue for sending updates to the experiment worker."""
+
+    q_procs: List[tuple[int, multiprocessing.Process, str, int, str]] = field(default_factory=list)
+    """List of (req_number, process, query_text, message_id, model) for /q commands."""
+
+    self_procs: List[tuple[int, multiprocessing.Process, str, int, str]] = field(default_factory=list)
+    """List of (req_number, process, query_text, message_id, model) for /self commands."""
+
+    current_experiment_slug: str = ""
+    """Current experiment slug for this project."""
+
+    q_counter: int = 0
+    """Monotonically increasing request number for /q commands."""
+
+    self_counter: int = 0
+    """Monotonically increasing request number for /self commands."""
+
+    experiment_model: str = "sonnet"
+    """Claude model used by the experiment worker."""
 
 
 def _kill_worker_processes(
@@ -141,16 +178,43 @@ def _kill_worker_processes(
 
 async def run_telegram_command_loop(
     args,
-    workdir: str,
-    python_executable: str,
+    registry: ProjectRegistry,
 ) -> None:
     """Main Telegram polling loop — dispatches all bot commands.
 
     Called from ``async_main`` when no ``--experiment-changes`` / ``--start-from``
     are given on the CLI (i.e. the bot is in "polling" mode).
+
+    Args:
+        args: CLI arguments (contains profile, poll_interval, job_timeout, max_retries, experiment_goal)
+        registry: ProjectRegistry containing all projects to manage
     """
-    token = os.environ.get("TELEGRAM_BOT_TOKEN") or ""
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID") or ""
+    # Initialize per-project state
+    project_states: Dict[str, ProjectCommandState] = {}
+
+    for project_config in registry.all_configs():
+        workdir = project_config.workdir
+        chat_id = project_config.telegram_chat_id
+
+        # Load or initialize experiment slug for this project
+        current_experiment_slug = load_bot_state(workdir) or project_config.config.project_slug
+        save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
+        logger.info(
+            "[%s] Project initialized: workdir=%s chat_id=%s experiment=%s",
+            project_config.project_id, workdir, chat_id, current_experiment_slug
+        )
+
+        # Create state for this project
+        project_states[chat_id] = ProjectCommandState(
+            project_config=project_config,
+            current_experiment_slug=current_experiment_slug,
+        )
+
+    # Get a token for bot initialization (use first project's token, they should all be same)
+    # All projects should use the same bot token (added to different chats)
+    first_project = registry.all_configs()[0]
+    token = first_project.telegram_bot_token
+
     # Fetch and cache bot username via getMe (once at startup) so we can
     # strip @bot_username from commands like /restart@arkhipd_bot
     if token:
@@ -159,136 +223,179 @@ async def run_telegram_command_loop(
             logger.info("Bot username: @%s", bot_uname)
         else:
             logger.warning("Could not fetch bot username via getMe; @mention stripping disabled")
+
     admin_user_ids = get_telegram_admin_user_ids()
     if admin_user_ids:
         logger.info("Telegram command whitelist: %s", sorted(admin_user_ids))
 
-    update_queue: Optional[multiprocessing.Queue] = None
-    experiment_proc: Optional[multiprocessing.Process] = None
-    experiment_model: str = "sonnet"  # Track model used by experiment worker
-    # Parallel /q and /self support: list of (req_number, process, query_text, message_id, model)
-    q_procs: List[tuple[int, multiprocessing.Process, str, int, str]] = []
-    self_procs: List[tuple[int, multiprocessing.Process, str, int, str]] = []
-    q_counter = 0  # monotonically increasing request number for /q
-    self_counter = 0  # monotonically increasing request number for /self
+    # For each project, check if there's a pipeline to resume on startup
+    for chat_id, state in project_states.items():
+        workdir = state.project_config.workdir
+        python_executable = state.project_config.python_executable
+        current_experiment_slug = state.current_experiment_slug
 
-    current_experiment_slug = load_bot_state(workdir) or args.experiment_slug
-    save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
-    logger.info("Current experiment: %s", current_experiment_slug)
-
-    # If state file indicates pipeline was in progress (e.g. bot restarted), resume it
-    # only if there were experiment changes requested
-    startup_state = PipelineState.load(workdir)
-    if (
-        startup_state is not None
-        and state_indicates_in_progress(startup_state)
-        and startup_state.experiment_slug == current_experiment_slug
-        and startup_state.experiment_changes.strip()  # Only resume if changes were requested
-    ):
-        logger.info(
-            "Resuming in-progress pipeline on startup: experiment=%s current_stage=%s",
-            startup_state.experiment_slug,
-            startup_state.current_stage,
-        )
-        update_queue = multiprocessing.Queue()
-        experiment_model = startup_state.claude_model
-        experiment_proc = multiprocessing.Process(
-            target=run_experiment_worker,
-            args=(
-                workdir,
-                python_executable,
+        # If state file indicates pipeline was in progress (e.g. bot restarted), resume it
+        # only if there were experiment changes requested
+        startup_state = PipelineState.load(workdir)
+        if (
+            startup_state is not None
+            and state_indicates_in_progress(startup_state)
+            and startup_state.experiment_slug == current_experiment_slug
+            and startup_state.experiment_changes.strip()  # Only resume if changes were requested
+        ):
+            logger.info(
+                "[%s] Resuming in-progress pipeline on startup: experiment=%s current_stage=%s",
+                state.project_config.project_id,
                 startup_state.experiment_slug,
-                startup_state.experiment_changes,
-                startup_state.experiment_goal,
-                args.profile,
-                args.poll_interval,
-                args.job_timeout,
-                args.max_retries,
-                update_queue,
-                token,
-                chat_id,
-                True,  # resume_from_state
-                experiment_model,
-            ),
-        )
-        experiment_proc.start()
-        # Send /status-like message on startup resume
-        if token and chat_id:
-            status_text = format_status(
-                workdir, experiment_proc, experiment_model, q_procs, self_procs, current_experiment_slug, args.profile,
+                startup_state.current_stage,
             )
-            status_text = "\U0001f504 <b>Bot restarted — resuming pipeline</b>\n\n" + status_text
-            send_telegram_reply_html(token, chat_id, status_text)
-    elif (
-        startup_state is not None
-        and state_indicates_in_progress(startup_state)
-        and startup_state.experiment_slug == current_experiment_slug
-        and not startup_state.experiment_changes.strip()
-    ):
-        logger.info(
-            "Clearing stale in-progress state on startup (no experiment changes): experiment=%s",
-            startup_state.experiment_slug,
-        )
-        # Clear the state since there were no changes requested
-        startup_state.current_stage = None
-        startup_state.current_attempt = 1
-        startup_state.pending_jobs = []
-        startup_state.save(workdir)
+            state.update_queue = multiprocessing.Queue()
+            state.experiment_model = startup_state.claude_model
+            state.experiment_proc = multiprocessing.Process(
+                target=run_experiment_worker,
+                args=(
+                    workdir,
+                    python_executable,
+                    startup_state.experiment_slug,
+                    startup_state.experiment_changes,
+                    startup_state.experiment_goal,
+                    args.profile,
+                    args.poll_interval,
+                    args.job_timeout,
+                    args.max_retries,
+                    state.update_queue,
+                    token,
+                    chat_id,
+                    True,  # resume_from_state
+                    state.experiment_model,
+                    state.project_config.system_prompt_override,
+                    state.project_config.project_id,
+                    state.project_config.config,
+                ),
+            )
+            state.experiment_proc.start()
+            # Send /status-like message on startup resume
+            if token and chat_id:
+                status_text = format_status(
+                    workdir, state.experiment_proc, state.experiment_model,
+                    state.q_procs, state.self_procs, current_experiment_slug, args.profile,
+                )
+                status_text = "\U0001f504 <b>Bot restarted — resuming pipeline</b>\n\n" + status_text
+                send_telegram_reply_html(token, chat_id, status_text)
+        elif (
+            startup_state is not None
+            and state_indicates_in_progress(startup_state)
+            and startup_state.experiment_slug == current_experiment_slug
+            and not startup_state.experiment_changes.strip()
+        ):
+            logger.info(
+                "[%s] Clearing stale in-progress state on startup (no experiment changes): experiment=%s",
+                state.project_config.project_id,
+                startup_state.experiment_slug,
+            )
+            # Clear the state since there were no changes requested
+            startup_state.current_stage = None
+            startup_state.current_attempt = 1
+            startup_state.pending_jobs = []
+            startup_state.save(workdir)
 
-    # Send /status-like message on startup when no pipeline was resumed
-    if experiment_proc is None and token and chat_id:
-        status_text = format_status(
-            workdir, experiment_proc, experiment_model, q_procs, self_procs, current_experiment_slug, args.profile,
-        )
-        status_text = "\U0001f504 <b>Bot restarted</b>\n\n" + status_text
-        send_telegram_reply_html(token, chat_id, status_text)
+        # Send /status-like message on startup when no pipeline was resumed
+        if state.experiment_proc is None and token and chat_id:
+            status_text = format_status(
+                workdir, state.experiment_proc, state.experiment_model,
+                state.q_procs, state.self_procs, current_experiment_slug, args.profile,
+            )
+            status_text = "\U0001f504 <b>Bot restarted</b>\n\n" + status_text
+            send_telegram_reply_html(token, chat_id, status_text)
 
     # Prime offset so we only process messages sent after pipeline started
-    offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
-    cmd_log = CommandLog(workdir)
+    # We use a shared offset across all chats since getUpdates returns global updates
+    offset = 0
+    for chat_id in project_states.keys():
+        offset, _ = get_updates(token, chat_id, 0, timeout_sec=0)
+
+    # Create command logs per project
+    cmd_logs: Dict[str, CommandLog] = {
+        chat_id: CommandLog(state.project_config.workdir)
+        for chat_id, state in project_states.items()
+    }
+
     poll_timeout = 30
     backup_check_interval_sec = 1 * 60
     next_backup_check_at = time.monotonic() + backup_check_interval_sec
-    while True:
-        if experiment_proc is not None and not experiment_proc.is_alive():
-            experiment_proc.join()
-            experiment_proc = None
-        # Clean up finished /q processes
-        alive_q: List[tuple[int, multiprocessing.Process, str, int, str]] = []
-        for entry in q_procs:
-            if entry[1].is_alive():
-                alive_q.append(entry)
-            else:
-                entry[1].join()
-        q_procs = alive_q
-        # Clean up finished /self processes
-        alive_self: List[tuple[int, multiprocessing.Process, str, int, str]] = []
-        for entry in self_procs:
-            if entry[1].is_alive():
-                alive_self.append(entry)
-            else:
-                entry[1].join()
-        self_procs = alive_self
 
+    while True:
+        # Clean up finished processes for all projects
+        for chat_id, state in project_states.items():
+            # Clean up experiment worker if finished
+            if state.experiment_proc is not None and not state.experiment_proc.is_alive():
+                state.experiment_proc.join()
+                state.experiment_proc = None
+
+            # Clean up finished /q processes
+            alive_q: List[tuple[int, multiprocessing.Process, str, int, str]] = []
+            for entry in state.q_procs:
+                if entry[1].is_alive():
+                    alive_q.append(entry)
+                else:
+                    entry[1].join()
+            state.q_procs = alive_q
+
+            # Clean up finished /self processes
+            alive_self: List[tuple[int, multiprocessing.Process, str, int, str]] = []
+            for entry in state.self_procs:
+                if entry[1].is_alive():
+                    alive_self.append(entry)
+                else:
+                    entry[1].join()
+            state.self_procs = alive_self
+
+        # Check for finished S3 backups across all projects
         now = time.monotonic()
         if now >= next_backup_check_at:
-            state = PipelineState.load(workdir)
-            if state is not None and state.experiment_slug == current_experiment_slug and state.s3_backups:
-                finished = pop_finished_s3_backups(state)
-                if finished:
-                    state.save(workdir)
-                    for item in finished:
-                        send_telegram_reply(
-                            token,
-                            chat_id,
-                            "S3 backup finished.\n"
-                            f"pid={item.get('pid', '—')}\n"
-                            f"target={item.get('s3_uri', '—')}",
-                        )
+            for chat_id, proj_state in project_states.items():
+                workdir = proj_state.project_config.workdir
+                current_experiment_slug = proj_state.current_experiment_slug
+                pipeline_state = PipelineState.load(workdir)
+                if (
+                    pipeline_state is not None
+                    and pipeline_state.experiment_slug == current_experiment_slug
+                    and pipeline_state.s3_backups
+                ):
+                    finished = pop_finished_s3_backups(pipeline_state)
+                    if finished:
+                        pipeline_state.save(workdir)
+                        for item in finished:
+                            send_telegram_reply(
+                                token,
+                                chat_id,
+                                "S3 backup finished.\n"
+                                f"pid={item.get('pid', '—')}\n"
+                                f"target={item.get('s3_uri', '—')}",
+                            )
             next_backup_check_at = time.monotonic() + backup_check_interval_sec
 
-        offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
-        for raw_text, message_id, user_id in messages:
+        # Poll for messages from each project's chat
+        # We collect all messages first, then process them
+        all_messages: List[tuple[str, str, int, Optional[int]]] = []  # (chat_id, text, message_id, user_id)
+        for chat_id in project_states.keys():
+            offset, messages = get_updates(token, chat_id, offset, timeout_sec=poll_timeout)
+            for text, message_id, user_id in messages:
+                all_messages.append((chat_id, text, message_id, user_id))
+
+        # Process all messages
+        for chat_id, raw_text, message_id, user_id in all_messages:
+            # Route message to the correct project
+            state = project_states.get(chat_id)
+            if state is None:
+                logger.debug("Ignoring message from unknown chat_id=%s", chat_id)
+                continue
+
+            # Get project-specific variables
+            workdir = state.project_config.workdir
+            python_executable = state.project_config.python_executable
+            current_experiment_slug = state.current_experiment_slug
+            cmd_log = cmd_logs[chat_id]
             if admin_user_ids and str(user_id) not in admin_user_ids:
                 logger.debug("Ignoring message from non-admin user_id=%s", user_id)
                 continue
@@ -326,6 +433,7 @@ async def run_telegram_command_loop(
             experiment_slug_arg = parse_experiment_command(text)
             if experiment_slug_arg is not None:
                 cmd_log.log_simple_command("/experiment", text, message_id, user_id)
+                state.current_experiment_slug = experiment_slug_arg
                 current_experiment_slug = experiment_slug_arg
                 save_bot_state(workdir, current_experiment_slug=current_experiment_slug)
                 slugs = list_experiment_plans(workdir)
@@ -341,9 +449,9 @@ async def run_telegram_command_loop(
             model_choice = parse_model_command(text)
             if model_choice is not None:
                 cmd_log.log_simple_command("/model", text, message_id, user_id)
-                state = ensure_state_for_slug(workdir, current_experiment_slug)
-                state.claude_model = model_choice
-                state.save(workdir)
+                pipeline_state = ensure_state_for_slug(workdir, current_experiment_slug)
+                pipeline_state.claude_model = model_choice
+                pipeline_state.save(workdir)
                 send_telegram_reply(
                     token,
                     chat_id,
@@ -355,20 +463,20 @@ async def run_telegram_command_loop(
 
             if parse_kill_command(text):
                 cmd_log.log_simple_command("/kill", text, message_id, user_id)
-                if experiment_proc is not None and experiment_proc.is_alive():
-                    experiment_proc.terminate()
-                    experiment_proc.join(timeout=10)
-                    experiment_proc = None
-                state = PipelineState.load(workdir)
-                if state is not None:
-                    backups = list(state.s3_backups)
-                    state.current_stage = None
-                    state.current_attempt = 1
-                    state.completed_stages = {}
-                    state.pending_jobs = []
-                    state.experiment_changes = ""
-                    state.s3_backups = backups
-                    state.save(workdir)
+                if state.experiment_proc is not None and state.experiment_proc.is_alive():
+                    state.experiment_proc.terminate()
+                    state.experiment_proc.join(timeout=10)
+                    state.experiment_proc = None
+                pipeline_state = PipelineState.load(workdir)
+                if pipeline_state is not None:
+                    backups = list(pipeline_state.s3_backups)
+                    pipeline_state.current_stage = None
+                    pipeline_state.current_attempt = 1
+                    pipeline_state.completed_stages = {}
+                    pipeline_state.pending_jobs = []
+                    pipeline_state.experiment_changes = ""
+                    pipeline_state.s3_backups = backups
+                    pipeline_state.save(workdir)
                 else:
                     PipelineState.clear(workdir)
                 send_telegram_reply(
@@ -380,23 +488,24 @@ async def run_telegram_command_loop(
             kill_q_arg = parse_kill_q_command(text)
             if kill_q_arg is not None:
                 cmd_log.log_simple_command("/kill_q", text, message_id, user_id)
-                q_procs = _kill_worker_processes(
-                    kill_q_arg, q_procs, "/q", token, chat_id, message_id,
+                state.q_procs = _kill_worker_processes(
+                    kill_q_arg, state.q_procs, "/q", token, chat_id, message_id,
                 )
                 continue
 
             kill_self_arg = parse_kill_self_command(text)
             if kill_self_arg is not None:
                 cmd_log.log_simple_command("/kill_self", text, message_id, user_id)
-                self_procs = _kill_worker_processes(
-                    kill_self_arg, self_procs, "/self", token, chat_id, message_id,
+                state.self_procs = _kill_worker_processes(
+                    kill_self_arg, state.self_procs, "/self", token, chat_id, message_id,
                 )
                 continue
 
             if parse_status_command(text):
                 cmd_log.log_simple_command("/status", text, message_id, user_id)
                 status_text = format_status(
-                    workdir, experiment_proc, experiment_model, q_procs, self_procs, current_experiment_slug, args.profile,
+                    workdir, state.experiment_proc, state.experiment_model,
+                    state.q_procs, state.self_procs, current_experiment_slug, args.profile,
                 )
                 send_telegram_reply_html(
                     token, chat_id, status_text,
@@ -534,8 +643,8 @@ async def run_telegram_command_loop(
 
             if parse_s3_backup_command(text):
                 cmd_log.log_simple_command("/s3_backup", text, message_id, user_id)
-                state = ensure_state_for_slug(workdir, current_experiment_slug)
-                running_backups = collect_running_s3_backups(state)
+                pipeline_state = ensure_state_for_slug(workdir, current_experiment_slug)
+                running_backups = collect_running_s3_backups(pipeline_state)
                 if running_backups:
                     pids = [str(b.get("pid", "?")) for b in running_backups]
                     send_telegram_reply(
@@ -550,7 +659,7 @@ async def run_telegram_command_loop(
                     workdir, current_experiment_slug, python_executable
                 )
                 s3_dir = s3_uri.rsplit("/", 1)[0] + "/"
-                state.s3_backups.append(
+                pipeline_state.s3_backups.append(
                     {
                         "pid": pid,
                         "command": cmd,
@@ -559,7 +668,7 @@ async def run_telegram_command_loop(
                         "started_at": datetime.now(timezone.utc).isoformat(),
                     }
                 )
-                state.save(workdir)
+                pipeline_state.save(workdir)
                 send_telegram_reply(
                     token,
                     chat_id,
@@ -574,11 +683,11 @@ async def run_telegram_command_loop(
 
             if parse_kill_s3_bakup_command(text):
                 cmd_log.log_simple_command("/kill_s3_backup", text, message_id, user_id)
-                state = ensure_state_for_slug(workdir, current_experiment_slug)
-                collect_running_s3_backups(state)
-                killed, alive = kill_s3_backups(state)
-                state.s3_backups = []
-                state.save(workdir)
+                pipeline_state = ensure_state_for_slug(workdir, current_experiment_slug)
+                collect_running_s3_backups(pipeline_state)
+                killed, alive = kill_s3_backups(pipeline_state)
+                pipeline_state.s3_backups = []
+                pipeline_state.save(workdir)
                 msg = f"S3 backup processes killed: {killed}."
                 if alive:
                     msg += f"\nStill alive: {', '.join(str(x) for x in alive)}"
@@ -604,7 +713,7 @@ async def run_telegram_command_loop(
             question = parse_q_command(text)
             if question is not None:
                 # Check for duplicate running q command with same description
-                alive_q_procs = [e for e in q_procs if e[1].is_alive()]
+                alive_q_procs = [e for e in state.q_procs if e[1].is_alive()]
                 duplicate = next((e for e in alive_q_procs if e[2] == question), None)
                 if duplicate:
                     send_telegram_reply(
@@ -615,10 +724,10 @@ async def run_telegram_command_loop(
                     )
                     continue
                 set_message_reaction(token, chat_id, message_id)
-                q_counter += 1
-                logger.info("Received /q #%d: %s", q_counter, question[:200])
-                _state = PipelineState.load(workdir)
-                _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
+                state.q_counter += 1
+                logger.info("[%s] Received /q #%d: %s", state.project_config.project_id, state.q_counter, question[:200])
+                pipeline_state = PipelineState.load(workdir)
+                _model = pipeline_state.claude_model if (pipeline_state and pipeline_state.experiment_slug == current_experiment_slug) else "sonnet"
                 proc = multiprocessing.Process(
                     target=run_q_worker,
                     args=(
@@ -633,13 +742,13 @@ async def run_telegram_command_loop(
                     ),
                 )
                 proc.start()
-                q_procs.append((q_counter, proc, question, message_id, _model))
+                state.q_procs.append((state.q_counter, proc, question, message_id, _model))
                 continue
 
             self_query = parse_self_command(text)
             if self_query is not None:
                 # Check for duplicate running self command with same description
-                alive_self_procs = [e for e in self_procs if e[1].is_alive()]
+                alive_self_procs = [e for e in state.self_procs if e[1].is_alive()]
                 duplicate = next((e for e in alive_self_procs if e[2] == self_query), None)
                 if duplicate:
                     send_telegram_reply(
@@ -650,10 +759,10 @@ async def run_telegram_command_loop(
                     )
                     continue
                 set_message_reaction(token, chat_id, message_id)
-                self_counter += 1
-                logger.info("Received /self #%d: %s", self_counter, self_query[:200])
-                _state = PipelineState.load(workdir)
-                _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
+                state.self_counter += 1
+                logger.info("[%s] Received /self #%d: %s", state.project_config.project_id, state.self_counter, self_query[:200])
+                pipeline_state = PipelineState.load(workdir)
+                _model = pipeline_state.claude_model if (pipeline_state and pipeline_state.experiment_slug == current_experiment_slug) else "sonnet"
                 proc = multiprocessing.Process(
                     target=run_self_worker,
                     args=(
@@ -668,17 +777,17 @@ async def run_telegram_command_loop(
                     ),
                 )
                 proc.start()
-                self_procs.append((self_counter, proc, self_query, message_id, _model))
+                state.self_procs.append((state.self_counter, proc, self_query, message_id, _model))
                 continue
 
             desc = parse_experiment_changes_command(text)
             if desc is not None:
                 cmd_log.log_simple_command("/experiment_changes", text, message_id, user_id)
                 set_message_reaction(token, chat_id, message_id)
-                logger.info("Received /experiment_changes: %s", desc[:200])
-                if experiment_proc is not None and experiment_proc.is_alive():
-                    if update_queue is not None:
-                        update_queue.put({
+                logger.info("[%s] Received /experiment_changes: %s", state.project_config.project_id, desc[:200])
+                if state.experiment_proc is not None and state.experiment_proc.is_alive():
+                    if state.update_queue is not None:
+                        state.update_queue.put({
                             "type": "experiment_changes",
                             "desc": desc,
                             "message_id": message_id,
@@ -690,11 +799,11 @@ async def run_telegram_command_loop(
                         reply_to_message_id=message_id,
                     )
                 else:
-                    update_queue = multiprocessing.Queue()
-                    _state = PipelineState.load(workdir)
-                    _model = _state.claude_model if (_state and _state.experiment_slug == current_experiment_slug) else "sonnet"
-                    experiment_model = _model  # Track model used by experiment worker
-                    experiment_proc = multiprocessing.Process(
+                    state.update_queue = multiprocessing.Queue()
+                    pipeline_state = PipelineState.load(workdir)
+                    _model = pipeline_state.claude_model if (pipeline_state and pipeline_state.experiment_slug == current_experiment_slug) else "sonnet"
+                    state.experiment_model = _model  # Track model used by experiment worker
+                    state.experiment_proc = multiprocessing.Process(
                         target=run_experiment_worker,
                         args=(
                             workdir,
@@ -706,12 +815,15 @@ async def run_telegram_command_loop(
                             args.poll_interval,
                             args.job_timeout,
                             args.max_retries,
-                            update_queue,
+                            state.update_queue,
                             token,
                             chat_id,
                             False,  # resume_from_state: new /experiment_changes
                             _model,
+                            state.project_config.system_prompt_override,
+                            state.project_config.project_id,
+                            state.project_config.config,
                         ),
                     )
-                    experiment_proc.start()
+                    state.experiment_proc.start()
                 continue

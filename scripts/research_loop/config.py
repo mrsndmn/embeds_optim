@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 
 @dataclass(frozen=True)
@@ -100,6 +100,50 @@ class ResearchLoopConfig:
             project_slug=env("RL_PROJECT_SLUG", cls.project_slug),
             nfs_mount_map=nfs_mount_map,
         )
+
+    @classmethod
+    def from_dict(cls, overrides: Dict[str, Any]) -> ResearchLoopConfig:
+        """Build config from a dict of overrides, merging with defaults.
+
+        This is used for per-project config from YAML/JSON where each project
+        can override specific fields. Unspecified fields use class defaults
+        (NOT environment variables).
+
+        Args:
+            overrides: Dict of field names to values (e.g. from projects.yaml)
+
+        Returns:
+            ResearchLoopConfig with overrides applied
+        """
+        # Start with class defaults (not from env)
+        defaults = cls(
+            mls_bin=cls.mls_bin,
+            s3_prefix=cls.s3_prefix,
+            s3cfg_path=cls.s3cfg_path,
+            s3_backup_log_dir=cls.s3_backup_log_dir,
+            run_jobs_metrics_dir=cls.run_jobs_metrics_dir,
+            project_slug=cls.project_slug,
+            nfs_mount_map=dict(cls.__dataclass_fields__["nfs_mount_map"].default_factory()),  # type: ignore[arg-type]
+        )
+
+        # Apply overrides
+        kwargs: Dict[str, Any] = {}
+        for field_name in cls.__dataclass_fields__:
+            if field_name in overrides:
+                value = overrides[field_name]
+                # Convert path strings to Path objects where needed
+                if field_name in ("s3_backup_log_dir", "run_jobs_metrics_dir"):
+                    if isinstance(value, str):
+                        value = Path(value)
+                # Handle nfs_mount_map dict
+                elif field_name == "nfs_mount_map":
+                    if not isinstance(value, dict):
+                        raise ValueError(f"nfs_mount_map must be a dict, got {type(value).__name__}")
+                kwargs[field_name] = value
+            else:
+                kwargs[field_name] = getattr(defaults, field_name)
+
+        return cls(**kwargs)
 
     # -- Utilities -------------------------------------------------------------
 

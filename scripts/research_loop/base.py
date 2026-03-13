@@ -412,6 +412,7 @@ class PipelineContext:
         experiment_goal: str = "",
         experiment_changes: str = "",
         config: Optional["ResearchLoopConfig"] = None,
+        project_id: str = "",
     ):
         # Lazily import to avoid circular imports at module level
         if config is None:
@@ -427,6 +428,7 @@ class PipelineContext:
         self.max_retries = max_retries
         self.experiment_goal = experiment_goal
         self.experiment_changes = experiment_changes
+        self.project_id = project_id
 
         # Lazily assigned by the pipeline runner so circular imports are avoided.
         self.job_tracker: JobTracker = None  # type: ignore[assignment]

@@ -1,0 +1,68 @@
+# Example projects.yaml configuration file for multi-project research loop
+#
+# This file defines all projects managed by a single research loop process.
+# Each project has its own Telegram chat, workdir, and config overrides.
+#
+# To use this file:
+# 1. Copy to projects.yaml in this directory
+# 2. Set environment variable TELEGRAM_BOT_TOKEN (or use ${TELEGRAM_BOT_TOKEN} interpolation)
+# 3. Fill in actual chat IDs and project paths
+# 4. Run: python -m scripts.research_loop (Telegram mode manages all projects)
+#    Or: python -m scripts.research_loop --project embeds_optim --experiment-changes "..." (CLI mode for single project)
+
+# Global bot token (optional - can be set per-project instead)
+# Use environment variable interpolation: ${VARIABLE_NAME}
+telegram_bot_token: ${TELEGRAM_BOT_TOKEN}
+
+# Define all projects
+projects:
+  # Project 1: embeds_optim (example)
+  embeds_optim:
+    # Absolute path to project root directory
+    workdir: /workspace-SR004.nfs2/d.tarasov/arkhip/run/projects/llm_embeds_optim
+
+    # Telegram chat ID for this project (get from Telegram API)
+    telegram_chat_id: "123456789"
+
+    # Optional: project-specific bot token (overrides global)
+    # telegram_bot_token: ${EMBEDS_OPTIM_BOT_TOKEN}
+
+    # Optional: Python executable path (default: sys.executable)
+    # python_executable: /home/jovyan/.mlspace/envs/embeds_optim/bin/python
+
+    # Project-specific research loop config overrides
+    # Any field from ResearchLoopConfig can be overridden here
+    config:
+      project_slug: embeds_optim
+      mls_bin: /home/jovyan/.mlspace/envs/embeds_optim/bin/mls
+      s3_prefix: s3://gigaeye-kandinsky-spark/AIRI-FusionBrain
+      s3cfg_path: /workspace-SR004.nfs2/s3cmd/.s3cfg
+      # Optional: override other config fields
+      # s3_backup_log_dir: /workspace-SR004.nfs2/arkhip/run/s3-backup
+      # run_jobs_metrics_dir: /workspace-SR004.nfs2/arkhip/run-jobs
+      # nfs_mount_map:
+      #   /mnt/virtual_ai0001053-00054_SR004-nfs2/: /workspace-SR004.nfs2/
+
+    # Optional: custom agent configuration
+    agent:
+      # Custom system prompt file (default: null, uses built-in template)
+      # If specified, must be absolute path to a .md or .txt file
+      # The file should contain {workdir} and {extra_context} placeholders
+      system_prompt_file: null
+
+  # Project 2: another_project (example)
+  another_project:
+    workdir: /workspace-SR004.nfs2/d.tarasov/arkhip/run/projects/another_project
+    telegram_chat_id: "987654321"
+    config:
+      project_slug: another_project
+      mls_bin: /home/jovyan/.mlspace/envs/another_project/bin/mls
+    agent:
+      system_prompt_file: null
+
+# Notes:
+# - Each project is fully isolated: separate workdir, chat, config, state files
+# - Projects can share the same bot token but must have different chat IDs
+# - In Telegram mode, the bot polls all chats and routes messages to the correct project
+# - Each project can run its own experiment pipeline, /q handlers, and /self handlers
+# - Bot state, pipeline state, and artifacts are stored in each project's workdir

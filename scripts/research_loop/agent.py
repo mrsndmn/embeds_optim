@@ -472,12 +472,14 @@ class AgentHelper:
         python_executable: str,
         experiment_changes: str = "",
         model: str = "sonnet",
+        system_prompt_override: Optional[str] = None,
     ):
         self._log = logging.getLogger("agent")
         self.workdir = workdir
         self.python_executable = python_executable
         self.experiment_changes = experiment_changes
         self._model = model
+        self._system_prompt_override = system_prompt_override
         self._active_client: Optional[ClaudeSDKClient] = None
         self._session_turn_count = 0  # for Langfuse per-message spans
         self.last_stats: AgentStats = AgentStats()  # populated after each run_oneshot call
@@ -485,6 +487,21 @@ class AgentHelper:
     # -- system prompt construction ----------------------------------------
 
     def _system_prompt(self, extra_context: str = "") -> str:
+        """Build system prompt, using custom override file if specified.
+
+        If system_prompt_override is set (path to a file), load and use that.
+        Otherwise use the default SYSTEM_PROMPT template.
+        """
+        if self._system_prompt_override:
+            try:
+                prompt_template = Path(self._system_prompt_override).read_text(encoding="utf-8")
+                return prompt_template.format(extra_context=extra_context, workdir=self.workdir)
+            except Exception as e:
+                self._log.warning(
+                    "Failed to load custom system prompt from %s: %s. Using default.",
+                    self._system_prompt_override,
+                    e,
+                )
         return SYSTEM_PROMPT.format(extra_context=extra_context, workdir=self.workdir)
 
     def _experiment_context(self) -> str:

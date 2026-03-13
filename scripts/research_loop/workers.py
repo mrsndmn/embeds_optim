@@ -40,6 +40,9 @@ def _run_experiment_worker_async(
     telegram_chat_id: str,
     resume_from_state: bool = False,
     claude_model: str = "sonnet",
+    system_prompt_override: Optional[str] = None,
+    project_id: str = "",
+    config: Optional[Any] = None,
 ) -> None:
     """Async entry point for the experiment worker (run inside new process).
 
@@ -98,6 +101,8 @@ def _run_experiment_worker_async(
         max_retries=max_retries,
         experiment_goal=state.experiment_goal,
         experiment_changes=state.experiment_changes,
+        config=config,
+        project_id=project_id,
     )
     ctx.job_tracker = JobTracker(profile=profile)
     ctx.agent = AgentHelper(
@@ -105,6 +110,7 @@ def _run_experiment_worker_async(
         python_executable=python_executable,
         experiment_changes=ctx.experiment_changes,
         model=state.claude_model,
+        system_prompt_override=system_prompt_override,
     )
     ctx.state = state
     ctx.current_experiment_slug = state.experiment_slug
@@ -187,6 +193,9 @@ def run_experiment_worker(
     telegram_chat_id: str,
     resume_from_state: bool = False,
     claude_model: str = "sonnet",
+    system_prompt_override: Optional[str] = None,
+    project_id: str = "",
+    config: Optional[Any] = None,
 ) -> None:
     """Process entry point: run the pipeline in a child process (picklable)."""
     try:
@@ -197,6 +206,9 @@ def run_experiment_worker(
             experiment_changes=experiment_changes,
             experiment_goal=experiment_goal,
             profile=profile,
+            system_prompt_override=system_prompt_override,
+            project_id=project_id,
+            config=config,
             poll_interval=poll_interval,
             job_timeout=job_timeout,
             max_retries=max_retries,
