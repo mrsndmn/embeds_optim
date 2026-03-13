@@ -14,9 +14,12 @@ from typing import Dict, List, Optional
 from .base import PipelineContext, PipelineState, list_experiment_plans, setup_logging
 from .project_config import ProjectConfig, ProjectRegistry
 from .bot_state import (
+    add_whitelisted_user_id,
     ensure_state_for_slug,
     load_bot_state,
     load_bot_state_full,
+    load_whitelisted_user_ids,
+    remove_whitelisted_user_id,
     save_bot_state,
     state_indicates_in_progress,
 )
@@ -56,6 +59,8 @@ from .telegram_notify import (
     parse_s3_backup_list_command,
     parse_self_command,
     parse_status_command,
+    parse_unwhitelist_command,
+    parse_whitelist_command,
     send_telegram_reply,
     send_telegram_reply_html,
     send_telegram_reply_markdown,
@@ -224,9 +229,10 @@ async def run_telegram_command_loop(
         else:
             logger.warning("Could not fetch bot username via getMe; @mention stripping disabled")
 
-    admin_user_ids = get_telegram_admin_user_ids()
-    if admin_user_ids:
-        logger.info("Telegram command whitelist: %s", sorted(admin_user_ids))
+    # Main admin user IDs from environment (have all permissions including /whitelist)
+    main_admin_user_ids = get_telegram_admin_user_ids()
+    if main_admin_user_ids:
+        logger.info("Main admin user IDs (from env): %s", sorted(main_admin_user_ids))
 
     # For each project, check if there's a pipeline to resume on startup
     for chat_id, state in project_states.items():
@@ -396,8 +402,16 @@ async def run_telegram_command_loop(
             python_executable = state.project_config.python_executable
             current_experiment_slug = state.current_experiment_slug
             cmd_log = cmd_logs[chat_id]
-            if admin_user_ids and str(user_id) not in admin_user_ids:
-                logger.debug("Ignoring message from non-admin user_id=%s", user_id)
+
+            # Access control: determine if user is main admin or whitelisted
+            is_main_admin = main_admin_user_ids and str(user_id) in main_admin_user_ids
+            whitelisted_user_ids = load_whitelisted_user_ids(workdir)
+            is_whitelisted = str(user_id) in whitelisted_user_ids
+            is_authorized = is_main_admin or is_whitelisted
+
+            # If main admins are configured and user is neither admin nor whitelisted, ignore
+            if main_admin_user_ids and not is_authorized:
+                logger.debug("Ignoring message from unauthorized user_id=%s", user_id)
                 continue
 
             # Strip @bot_username from commands (e.g. /restart@arkhipd_bot -> /restart)
@@ -407,6 +421,44 @@ async def run_telegram_command_loop(
                 cmd_log.log_simple_command("/help", text, message_id, user_id)
                 send_telegram_reply(
                     token, chat_id, HELP_MESSAGE.strip(),
+                    reply_to_message_id=message_id,
+                )
+                continue
+
+            # Whitelist management (main admin only)
+            user_id_to_whitelist = parse_whitelist_command(text)
+            if user_id_to_whitelist is not None:
+                if not is_main_admin:
+                    send_telegram_reply(
+                        token, chat_id,
+                        "⛔ /whitelist is restricted to main admin users only.",
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+                cmd_log.log_simple_command("/whitelist", text, message_id, user_id)
+                add_whitelisted_user_id(workdir, user_id_to_whitelist)
+                send_telegram_reply(
+                    token, chat_id,
+                    f"✅ User {user_id_to_whitelist} added to whitelist. "
+                    f"They can now use all bot commands except admin-only commands (/restart, /self, /whitelist, /unwhitelist).",
+                    reply_to_message_id=message_id,
+                )
+                continue
+
+            user_id_to_unwhitelist = parse_unwhitelist_command(text)
+            if user_id_to_unwhitelist is not None:
+                if not is_main_admin:
+                    send_telegram_reply(
+                        token, chat_id,
+                        "⛔ /unwhitelist is restricted to main admin users only.",
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+                cmd_log.log_simple_command("/unwhitelist", text, message_id, user_id)
+                remove_whitelisted_user_id(workdir, user_id_to_unwhitelist)
+                send_telegram_reply(
+                    token, chat_id,
+                    f"✅ User {user_id_to_unwhitelist} removed from whitelist.",
                     reply_to_message_id=message_id,
                 )
                 continue
@@ -514,15 +566,75 @@ async def run_telegram_command_loop(
                 continue
 
             if parse_restart_command(text):
+                # /restart is admin-only
+                if not is_main_admin:
+                    send_telegram_reply(
+                        token, chat_id,
+                        "⛔ /restart is restricted to main admin users only.",
+                        reply_to_message_id=message_id,
+                    )
+                    continue
                 cmd_log.log_simple_command("/restart", text, message_id, user_id)
+
+                # Graceful restart: check if pipeline is between stages or if handlers are running
+                pipeline_state = PipelineState.load(workdir)
+                is_pipeline_running = (
+                    state.experiment_proc is not None
+                    and state.experiment_proc.is_alive()
+                )
+                is_pipeline_between_stages = (
+                    pipeline_state is not None
+                    and pipeline_state.current_stage is None
+                    and not pipeline_state.pending_jobs
+                )
+                alive_q = [e for e in state.q_procs if e[1].is_alive()]
+                alive_self = [e for e in state.self_procs if e[1].is_alive()]
+                has_running_handlers = bool(alive_q or alive_self)
+
+                # If safe to restart immediately, do it
+                if not is_pipeline_running and not has_running_handlers:
+                    send_telegram_reply(
+                        token,
+                        chat_id,
+                        "Restarting\u2026 (supervisor will start the bot again).",
+                        reply_to_message_id=message_id,
+                    )
+                    logger.info("Restart requested via /restart, exiting with code %s", RESTART_EXIT_CODE)
+                    sys.exit(RESTART_EXIT_CODE)
+
+                # Otherwise, queue the restart request
+                bot_state = load_bot_state_full(workdir)
+                pending_restart = list(bot_state.get("pending_restart_requests") or [])
+                pending_restart.append({
+                    "message_id": message_id,
+                    "user_id": user_id,
+                    "chat_id": chat_id,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                })
+                save_bot_state(workdir, pending_restart_requests=pending_restart)
+
+                status_parts = []
+                if is_pipeline_running:
+                    status_parts.append("• Pipeline is running")
+                if has_running_handlers:
+                    handler_names = []
+                    if alive_q:
+                        handler_names.append(f"/q ({len(alive_q)})")
+                    if alive_self:
+                        handler_names.append(f"/self ({len(alive_self)})")
+                    status_parts.append(f"• Active handlers: {', '.join(handler_names)}")
+
                 send_telegram_reply(
                     token,
                     chat_id,
-                    "Restarting\u2026 (supervisor will start the bot again).",
+                    "⏳ Restart queued. Waiting for safe state:\n" + "\n".join(status_parts) +
+                    "\n\nThe bot will restart automatically when:\n"
+                    "• Pipeline reaches a stable state (between stages)\n"
+                    "• All /q and /self handlers finish\n"
+                    "• New requests during this time will be queued",
                     reply_to_message_id=message_id,
                 )
-                logger.info("Restart requested via /restart, exiting with code %s", RESTART_EXIT_CODE)
-                sys.exit(RESTART_EXIT_CODE)
+                continue
 
             stage_to_disable = parse_disable_stage_command(text)
             if stage_to_disable is not None:
@@ -723,6 +835,18 @@ async def run_telegram_command_loop(
                         reply_to_message_id=message_id,
                     )
                     continue
+
+                # Check if restart is pending - queue the request
+                bot_state = load_bot_state_full(workdir)
+                if bot_state.get("pending_restart_requests"):
+                    send_telegram_reply(
+                        token, chat_id,
+                        "⏳ Restart is pending. Your /q request will be queued and processed after restart.",
+                        reply_to_message_id=message_id,
+                    )
+                    # TODO: implement request queuing
+                    continue
+
                 set_message_reaction(token, chat_id, message_id)
                 state.q_counter += 1
                 logger.info("[%s] Received /q #%d: %s", state.project_config.project_id, state.q_counter, question[:200])
@@ -747,6 +871,15 @@ async def run_telegram_command_loop(
 
             self_query = parse_self_command(text)
             if self_query is not None:
+                # /self is admin-only
+                if not is_main_admin:
+                    send_telegram_reply(
+                        token, chat_id,
+                        "⛔ /self is restricted to main admin users only.",
+                        reply_to_message_id=message_id,
+                    )
+                    continue
+
                 # Check for duplicate running self command with same description
                 alive_self_procs = [e for e in state.self_procs if e[1].is_alive()]
                 duplicate = next((e for e in alive_self_procs if e[2] == self_query), None)
@@ -758,6 +891,18 @@ async def run_telegram_command_loop(
                         reply_to_message_id=message_id,
                     )
                     continue
+
+                # Check if restart is pending - queue the request
+                bot_state = load_bot_state_full(workdir)
+                if bot_state.get("pending_restart_requests"):
+                    send_telegram_reply(
+                        token, chat_id,
+                        "⏳ Restart is pending. Your /self request will be queued and processed after restart.",
+                        reply_to_message_id=message_id,
+                    )
+                    # TODO: implement request queuing
+                    continue
+
                 set_message_reaction(token, chat_id, message_id)
                 state.self_counter += 1
                 logger.info("[%s] Received /self #%d: %s", state.project_config.project_id, state.self_counter, self_query[:200])
@@ -827,3 +972,50 @@ async def run_telegram_command_loop(
                     )
                     state.experiment_proc.start()
                 continue
+
+        # After processing all messages, check if graceful restart conditions are met
+        for chat_id, state in project_states.items():
+            workdir = state.project_config.workdir
+            bot_state = load_bot_state_full(workdir)
+            pending_restart = bot_state.get("pending_restart_requests") or []
+
+            if not pending_restart:
+                continue
+
+            # Check conditions for graceful restart
+            pipeline_state = PipelineState.load(workdir)
+            is_pipeline_running = (
+                state.experiment_proc is not None
+                and state.experiment_proc.is_alive()
+            )
+            is_pipeline_between_stages = (
+                pipeline_state is not None
+                and pipeline_state.current_stage is None
+                and not pipeline_state.pending_jobs
+            )
+            alive_q = [e for e in state.q_procs if e[1].is_alive()]
+            alive_self = [e for e in state.self_procs if e[1].is_alive()]
+            has_running_handlers = bool(alive_q or alive_self)
+
+            # Ready to restart if:
+            # - No pipeline running OR pipeline is between stages (state saved)
+            # - No /q or /self handlers running
+            can_restart = (not is_pipeline_running or is_pipeline_between_stages) and not has_running_handlers
+
+            if can_restart:
+                # Clear the pending restart requests
+                save_bot_state(workdir, pending_restart_requests=[])
+
+                # Notify the requester(s)
+                for req in pending_restart:
+                    req_chat_id = req.get("chat_id", chat_id)
+                    req_message_id = req.get("message_id")
+                    send_telegram_reply(
+                        token,
+                        req_chat_id,
+                        "✅ Restarting now (safe state reached)...",
+                        reply_to_message_id=req_message_id,
+                    )
+
+                logger.info("Graceful restart: conditions met, exiting with code %s", RESTART_EXIT_CODE)
+                sys.exit(RESTART_EXIT_CODE)

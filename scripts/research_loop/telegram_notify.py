@@ -63,6 +63,10 @@ CMD_LISTE_STAGES = "/liste_stages"
 CMD_JOBS_LIST = "/jobs_list"
 # Show available GPU instance types
 CMD_GPUS = "/gpus"
+# Add user to whitelist (main admin only)
+CMD_WHITELIST = "/whitelist"
+# Remove user from whitelist (main admin only)
+CMD_UNWHITELIST = "/unwhitelist"
 
 # Reaction to set on the message when /experiment_changes is received (eyes emoji)
 REACTION_EYES = "👀"
@@ -1016,6 +1020,24 @@ def parse_gpus_command(text: str) -> bool:
     return t == CMD_GPUS or t.startswith(CMD_GPUS + " ")
 
 
+def parse_whitelist_command(text: str) -> Optional[str]:
+    """If text is /whitelist <user_id>, return the user_id; else None."""
+    t = text.strip()
+    if not t.startswith(CMD_WHITELIST):
+        return None
+    rest = t[len(CMD_WHITELIST) :].strip()
+    return rest if rest else None
+
+
+def parse_unwhitelist_command(text: str) -> Optional[str]:
+    """If text is /unwhitelist <user_id>, return the user_id; else None."""
+    t = text.strip()
+    if not t.startswith(CMD_UNWHITELIST):
+        return None
+    rest = t[len(CMD_UNWHITELIST) :].strip()
+    return rest if rest else None
+
+
 def fetch_bot_username(token: str) -> Optional[str]:
     """Call Telegram getMe API once to retrieve the bot username. Returns None on failure."""
     url = f"https://api.telegram.org/bot{token}/getMe"
@@ -1088,9 +1110,11 @@ HELP_MESSAGE = """\
 /experiment_list — list experiment slugs (experiments/*.md)
 /experiment_changes <description> — request changes and rerun the pipeline (planning → … → analysis)
 /q <question> — ask the agent any question (supports parallel requests)
-/self <query> — ask the agent to modify its own code (supports parallel requests)
+/self <query> — ask the agent to modify its own code (admin only, supports parallel requests)
 /model opus | sonnet — switch Claude code agent model (affects next pipeline and /q)
-/restart — exit the bot so a supervisor can restart it (run under supervisor for this to work)
+/restart — gracefully restart the bot (admin only, waits for safe state)
+/whitelist <user_id> — add user to whitelist (main admin only)
+/unwhitelist <user_id> — remove user from whitelist (main admin only)
 /disable_stage <stage> — disable a pipeline stage (skipped on next run)
 /enable_stage <stage> — re-enable a previously disabled pipeline stage
 /list_stages — list all stages; disabled stages marked with (*) (alias: /liste_stages)
