@@ -40,6 +40,12 @@ python scripts/run_once/save_baseline_models.py
 
 # Agentic research loop
 PYTHONPATH=./src python -m scripts.research_loop [OPTIONS]
+
+# Retrieve job logs
+mls job logs <job_id>
+
+# Retrieve job status
+mls job status <job_id>
 ```
 
 ## Architecture
