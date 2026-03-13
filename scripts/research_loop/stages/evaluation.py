@@ -73,7 +73,12 @@ class EvaluationStage(PipelineStage):
                     f"{len(new_from_script)} in-progress eval job(s)",
                 )
 
-        job_names = existing + [j for j in new_from_script if j not in existing]
+        # If new jobs were launched, use only those (don't track old failed jobs from previous attempts)
+        # If no new jobs, fall back to existing (resuming a poll that was interrupted)
+        if new_from_script:
+            job_names = new_from_script
+        else:
+            job_names = existing
 
         if not job_names:
             ctx.log_action("No evaluation jobs to track")

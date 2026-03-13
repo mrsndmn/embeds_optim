@@ -130,6 +130,13 @@ artifacts/experiments/<experiment_name>/<model_name>/checkpoint-<step>/
         mmlu_pro.json
 ```
 
+## mls jobs cli
+
+```
+mls job logs <job_id> # retrieve job logs
+mls job status <job_id> # get job status
+```
+
 ## Key conventions
 
 - All experiments must be described as code in `scripts/jobs/run_training.py` (experiment_configs list).
