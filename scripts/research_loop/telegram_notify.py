@@ -480,7 +480,10 @@ def _send_telegram_text_parts(
     add_part_prefix: bool,
     reply_to_message_id: Optional[int] = None,
 ) -> List[requests.Response]:
-    """Send text parts as Telegram messages. Optionally add [1/N] prefix and reply_to_message_id."""
+    """Send text parts as Telegram messages. Optionally add [1/N] prefix and reply_to_message_id.
+
+    Falls back to plain text (no parse_mode) if MarkdownV2 formatting fails.
+    """
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     result: List[requests.Response] = []
     for i, part in enumerate(parts):
@@ -497,7 +500,26 @@ def _send_telegram_text_parts(
         try:
             resp = requests.post(url, json=payload, timeout=10)
             result.append(resp)
-            if resp.status_code != 200:
+            if resp.status_code == 400 and "can't parse entities" in resp.text.lower():
+                # Formatting error: retry without parse_mode
+                logger.warning(
+                    "Telegram MarkdownV2 parse error, retrying without formatting: %s",
+                    resp.text[:200],
+                )
+                payload_plain = payload.copy()
+                del payload_plain["parse_mode"]
+                try:
+                    resp_retry = requests.post(url, json=payload_plain, timeout=10)
+                    result.append(resp_retry)
+                    if resp_retry.status_code != 200:
+                        logger.warning(
+                            "Telegram plain text retry also failed %s: %s",
+                            resp_retry.status_code,
+                            resp_retry.text[:200],
+                        )
+                except requests.RequestException as exc_retry:
+                    logger.warning("Failed to send Telegram plain text retry: %s", exc_retry)
+            elif resp.status_code != 200:
                 logger.warning(
                     "Telegram API returned %s: %s",
                     resp.status_code,
@@ -560,7 +582,10 @@ def send_telegram_reply_html(
     html: str,
     reply_to_message_id: Optional[int] = None,
 ) -> List[requests.Response]:
-    """Send a reply with parse_mode=HTML. Splits at TELEGRAM_TEXT_LIMIT on newlines only."""
+    """Send a reply with parse_mode=HTML. Splits at TELEGRAM_TEXT_LIMIT on newlines only.
+
+    Falls back to plain text (no parse_mode) if HTML formatting fails.
+    """
     if not html.strip():
         return []
     limit = TELEGRAM_TEXT_LIMIT
@@ -594,7 +619,26 @@ def send_telegram_reply_html(
         try:
             resp = requests.post(url, json=payload, timeout=10)
             result.append(resp)
-            if resp.status_code != 200:
+            if resp.status_code == 400 and "can't parse entities" in resp.text.lower():
+                # Formatting error: retry without parse_mode
+                logger.warning(
+                    "Telegram HTML parse error, retrying without formatting: %s",
+                    resp.text[:200],
+                )
+                payload_plain = payload.copy()
+                del payload_plain["parse_mode"]
+                try:
+                    resp_retry = requests.post(url, json=payload_plain, timeout=10)
+                    result.append(resp_retry)
+                    if resp_retry.status_code != 200:
+                        logger.warning(
+                            "Telegram plain text retry also failed %s: %s",
+                            resp_retry.status_code,
+                            resp_retry.text[:200],
+                        )
+                except requests.RequestException as exc_retry:
+                    logger.warning("Failed to send Telegram plain text retry: %s", exc_retry)
+            elif resp.status_code != 200:
                 logger.warning(
                     "Telegram API returned %s: %s",
                     resp.status_code,
