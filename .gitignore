@@ -230,3 +230,6 @@ sentence_attention
 transformers
 
 .nfs*
+
+run
+
