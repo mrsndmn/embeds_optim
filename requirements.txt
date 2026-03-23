@@ -11,3 +11,13 @@ accelerate
 liger-kernel
 tensorboard
 tabulate
+claude-agent-sdk
+requests
+
+dotenv
+langfuse
+
+Pillow
+pandoc
+
+matplotlib

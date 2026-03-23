@@ -1,4 +1,5 @@
 import os
+import random
 import shutil
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from transformers import TrainerCallback
 
 from my.data.dataset import build_my_dataset
 from my.data.dataloader import build_my_dataloader
+from my.trainer.job_progress_callback import JobProgressCallback
 from my.trainer.arguments import AVAILABLE_OPTIMIZED_PARAMS, MyTrainingArguments
 from my.trainer.build_model_tokenizer import build_model_tokenizer
 from my.trainer.trainer import MyTrainer
@@ -49,6 +51,11 @@ if __name__ == "__main__":
     training_args.run_name = trackers_project_name
 
     callbacks = []
+    master_host_prefix = os.environ.get("MASTER_HOST_PREFIX")
+    if master_host_prefix:
+        output_file = Path("/workspace-SR004.nfs2/arkhip/run-jobs") / f"{master_host_prefix}.json"
+        print(f"Adding JobProgressCallback for master host prefix: {master_host_prefix} to {output_file}")
+        callbacks.append(JobProgressCallback(output_file=output_file))
     transformers.logging.set_verbosity_info()
 
     trainer_kwargs = {

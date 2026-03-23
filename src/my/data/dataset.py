@@ -1,3 +1,4 @@
+import glob
 import os
 import datasets
 from datasets import load_dataset
@@ -17,6 +18,8 @@ def build_my_dataset(training_args: MyTrainingArguments):
             split="train",
             cache_dir="/workspace-SR004.nfs2/d.tarasov/HF_CACHE",
         )
+    elif training_args.dataset == "fineweb_edu_translated_ru":
+        fineweb_dataset = datasets.load_from_disk(training_args.translated_ru_dataset_path)
     else:
         raise ValueError(f"invalid dataset name: {training_args.dataset}")
 

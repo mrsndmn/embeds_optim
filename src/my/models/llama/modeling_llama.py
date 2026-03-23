@@ -44,11 +44,40 @@ from transformers.utils import TransformersKwargs, auto_docstring, can_return_tu
 from transformers.utils.generic import check_model_inputs, maybe_autocast
 
 
-from my.models.llama.configuration_llama import LlamaConfig
+from my.models.llama.configuration_llama import MyLlamaConfig
 from my.trainer.loss import ForCausalLMLossFusedLinearCE
 
 
 logger = logging.get_logger(__name__)
+
+
+class LlamaLinearProjectionEmbedding(nn.Module):
+    """Composite embeddings: inputs_embeds = linear(low_dim_embed(ids)) + high_dim_embed(ids)."""
+
+    def __init__(
+        self,
+        high_dim_embed: nn.Embedding | None,
+        vocab_size: int,
+        embedding_low_dim: int,
+        hidden_size: int,
+        padding_idx: int | None,
+        bias: bool = True,
+    ):
+        super().__init__()
+        self.high_dim_embed = (
+            high_dim_embed
+            if high_dim_embed is not None
+            else nn.Embedding(vocab_size, hidden_size, padding_idx=padding_idx)
+        )
+        self.low_dim_embed = nn.Embedding(
+            vocab_size, embedding_low_dim, padding_idx=padding_idx
+        )
+        self.linear = nn.Linear(embedding_low_dim, hidden_size, bias=bias)
+
+    def forward(self, input_ids: torch.LongTensor) -> torch.Tensor:
+        high = self.high_dim_embed(input_ids)
+        low = self.linear(self.low_dim_embed(input_ids)).to(high.dtype)
+        return low + high
 
 
 @use_kernel_forward_from_hub("RMSNorm")
@@ -75,7 +104,7 @@ class LlamaRMSNorm(nn.Module):
 class LlamaRotaryEmbedding(nn.Module):
     inv_freq: torch.Tensor  # fix linting for `register_buffer`
 
-    def __init__(self, config: LlamaConfig, device=None):
+    def __init__(self, config: MyLlamaConfig, device=None):
         super().__init__()
         self.max_seq_len_cached = config.max_position_embeddings
         self.original_max_seq_len = config.max_position_embeddings
@@ -93,7 +122,7 @@ class LlamaRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_default_rope_parameters(
-        config: LlamaConfig | None = None,
+        config: MyLlamaConfig | None = None,
         device: Optional["torch.device"] = None,
         seq_len: int | None = None,
     ) -> tuple["torch.Tensor", float]:
@@ -228,7 +257,7 @@ def eager_attention_forward(
 class LlamaAttention(nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
 
-    def __init__(self, config: LlamaConfig, layer_idx: int):
+    def __init__(self, config: MyLlamaConfig, layer_idx: int):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
@@ -296,7 +325,7 @@ class LlamaAttention(nn.Module):
 
 
 class LlamaDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config: LlamaConfig, layer_idx: int):
+    def __init__(self, config: MyLlamaConfig, layer_idx: int):
         super().__init__()
         self.hidden_size = config.hidden_size
 
@@ -342,7 +371,7 @@ class LlamaDecoderLayer(GradientCheckpointingLayer):
 
 @auto_docstring
 class LlamaPreTrainedModel(PreTrainedModel):
-    config: LlamaConfig
+    config: MyLlamaConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["LlamaDecoderLayer"]
@@ -361,12 +390,23 @@ class LlamaPreTrainedModel(PreTrainedModel):
 
 @auto_docstring
 class LlamaModel(LlamaPreTrainedModel):
-    def __init__(self, config: LlamaConfig):
+    def __init__(self, config: MyLlamaConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab_size
 
-        self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size, self.padding_idx)
+        if getattr(config, "use_embedding_linear_projection", False):
+            self.embed_tokens = LlamaLinearProjectionEmbedding(
+                high_dim_embed=None,
+                vocab_size=config.vocab_size,
+                embedding_low_dim=config.embedding_low_dim,
+                hidden_size=config.hidden_size,
+                padding_idx=self.padding_idx,
+            )
+        else:
+            self.embed_tokens = nn.Embedding(
+                config.vocab_size, config.hidden_size, self.padding_idx
+            )
         self.layers = nn.ModuleList(
             [LlamaDecoderLayer(config, layer_idx) for layer_idx in range(config.num_hidden_layers)]
         )
@@ -441,12 +481,16 @@ class LlamaModel(LlamaPreTrainedModel):
 
 @auto_docstring
 class MyLlamaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
+    config_class = MyLlamaConfig
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 
     def __init__(self, config):
         super().__init__(config)
+        if getattr(config, "use_embedding_linear_projection", False):
+            self._tied_weights_keys = {}
+        else:
+            self._tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}
         self.model = LlamaModel(config)
         self.vocab_size = config.vocab_size
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
@@ -550,11 +594,25 @@ class LlamaForQuestionAnswering(GenericForQuestionAnswering, LlamaPreTrainedMode
 class LlamaForTokenClassification(GenericForTokenClassification, LlamaPreTrainedModel): ...
 
 
+def _register_my_llama_for_auto():
+    """Register MyLlamaForCausalLM and MyLlamaConfig with Auto classes so that
+    AutoModelForCausalLM.from_pretrained(...) loads our model for llama checkpoints.
+    """
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    AutoConfig.register(MyLlamaConfig.model_type, MyLlamaConfig)
+    AutoModelForCausalLM.register(MyLlamaConfig, MyLlamaForCausalLM)
+
+
+_register_my_llama_for_auto()
+
+
 __all__ = [
-    "LlamaForCausalLM",
+    "LlamaLinearProjectionEmbedding",
     "LlamaModel",
     "LlamaPreTrainedModel",
     "LlamaForSequenceClassification",
     "LlamaForQuestionAnswering",
     "LlamaForTokenClassification",
+    "MyLlamaForCausalLM",
 ]

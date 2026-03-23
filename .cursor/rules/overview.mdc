@@ -6,9 +6,9 @@ alwaysApply: true
 
 This project is based on the [transformers](https://github.com/huggingface/transformers) library of version 5.1.0
 
-# Goals of <PROJECT_SLUG> project
+# Goals of embeds_optim project
 
-<PROJECT_GOAL>
+New optimization method for embeddings layer in transformers models
 
 # Environment
 
@@ -52,4 +52,11 @@ You have baseline models that are already evaluated.
 python scripts/run_once/save_baseline_models.py
 # Run evaluation for new baseline models
 python scripts/jobs/run_evaluation.py
+```
+
+# Python
+
+Use following env for running commands
+```
+/home/jovyan/.mlspace/envs/embeds_optim/bin/python
 ```

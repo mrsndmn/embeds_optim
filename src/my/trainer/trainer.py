@@ -16,8 +16,63 @@ from transformers.trainer_utils import EvalLoopOutput, denumpify_detensorize, ha
 
 class MyTrainer(Trainer):
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Initialize tracking for selective weight decay
+        self.tokens_seen_in_batch = None
+        self.use_selective_weight_decay = (
+            hasattr(self.args, "optimized_params")
+            and self.args.optimized_params == "embeddings_reinit_selective_wd"
+            and hasattr(self.args, "selective_weight_decay")
+            and self.args.selective_weight_decay > 0
+        )
+        if self.use_selective_weight_decay:
+            print(f"[MyTrainer] Selective weight decay enabled (strength={self.args.selective_weight_decay})")
+
     def prepare_model_before_training(model, tokenizer):
         return
+
+    def create_optimizer(self):
+        """
+        Setup the optimizer with support for split optimizer (Muon for linear, AdamW for embeddings).
+        """
+        # Check if model requires split optimizer
+        if hasattr(self.model, '_use_split_optimizer') and self.model._use_split_optimizer:
+            from my.trainer.muon import Muon, SplitOptimizer
+
+            split_config = self.model._split_optimizer_config
+            linear_params = split_config['linear_params']
+            embedding_params = split_config['embedding_params']
+
+            print(f"[MyTrainer] Creating split optimizer:")
+            print(f"  - Muon for {len(linear_params)} linear layer parameters")
+            print(f"  - AdamW for {len(embedding_params)} embedding parameters")
+
+            # Create Muon optimizer for linear layer
+            muon_optimizer = Muon(
+                linear_params,
+                lr=self.args.learning_rate,
+                betas=(0.9, 0.999),
+                eps=1e-8,
+                weight_decay=self.args.weight_decay,
+            )
+
+            # Create AdamW optimizer for embeddings
+            adamw_optimizer = torch.optim.AdamW(
+                embedding_params,
+                lr=self.args.learning_rate,
+                betas=(0.9, 0.999),
+                eps=1e-8,
+                weight_decay=self.args.weight_decay,
+            )
+
+            # Wrap in SplitOptimizer
+            self.optimizer = SplitOptimizer([muon_optimizer, adamw_optimizer])
+            print(f"[MyTrainer] Split optimizer created successfully")
+            return self.optimizer
+        else:
+            # Default optimizer creation
+            return super().create_optimizer()
 
     # def compute_loss(
     #     self,
@@ -168,7 +223,77 @@ class MyTrainer(Trainer):
 
         return (loss, outputs) if return_outputs else loss
 
+    def training_step(self, model: nn.Module, inputs: dict[str, torch.Tensor | Any], num_items_in_batch: torch.Tensor | None = None) -> torch.Tensor:
+        """
+        Override training_step to track tokens seen in the batch for selective weight decay.
 
+        Args:
+            model: The model to train
+            inputs: The input batch
+            num_items_in_batch: Number of items in the batch (for gradient accumulation)
+        """
+        # Track tokens if selective weight decay is enabled
+        if self.use_selective_weight_decay and "input_ids" in inputs:
+            input_ids = inputs["input_ids"]
+            # Get unique token IDs from the current micro-batch
+            # We'll accumulate across gradient accumulation steps
+            unique_tokens = torch.unique(input_ids).cpu()
+
+            if self.tokens_seen_in_batch is None:
+                # First micro-batch in gradient accumulation window
+                self.tokens_seen_in_batch = set(unique_tokens.tolist())
+            else:
+                # Accumulate tokens across micro-batches
+                self.tokens_seen_in_batch.update(unique_tokens.tolist())
+
+        # Call parent's training_step
+        return super().training_step(model, inputs, num_items_in_batch)
+
+    def _apply_selective_weight_decay(self):
+        """
+        Apply decoupled weight decay (AdamW-style) to embeddings of tokens that appeared in the batch.
+        Called after optimizer.step() but before optimizer.zero_grad().
+        """
+        if not self.use_selective_weight_decay or self.tokens_seen_in_batch is None:
+            return
+
+        # Get the current learning rate (after warmup/decay schedule)
+        lr = self.optimizer.param_groups[0]["lr"]
+        wd = self.args.selective_weight_decay
+
+        # Apply weight decay: weight *= (1 - lr * wd)
+        decay_factor = 1.0 - lr * wd
+
+        # Access embedding layer
+        model = self.accelerator.unwrap_model(self.model)
+        embed_weight = model.model.embed_tokens.weight
+
+        # Apply decay only to tokens that appeared in the batch (vectorized)
+        with torch.no_grad():
+            indices = torch.tensor(
+                list(self.tokens_seen_in_batch),
+                device=embed_weight.device,
+                dtype=torch.long,
+            )
+            mask = indices < embed_weight.size(0)
+            if mask.any():
+                embed_weight[indices[mask]] *= decay_factor
+
+        # Reset token tracking for next gradient accumulation window
+        self.tokens_seen_in_batch = None
+
+    def optimizer_step(self, *args, **kwargs):
+        """
+        Override optimizer_step to apply selective weight decay after the optimizer step.
+        """
+        # Call parent's optimizer_step (which calls optimizer.step())
+        result = super().optimizer_step(*args, **kwargs)
+
+        # Apply selective weight decay after optimizer.step() but before zero_grad()
+        if self.use_selective_weight_decay:
+            self._apply_selective_weight_decay()
+
+        return result
 
     def _remove_optimizer_states_from_previous_checkpoints(self, current_checkpoint_dir: Path) -> None:
         """Remove optimizer.pt and scheduler.pt from all checkpoint dirs except the current one."""
@@ -196,8 +321,11 @@ class MyTrainer(Trainer):
                 super().save_model(output_dir, _internal_call)
                 break
             except Exception as e:
-                print("Error in saving model", e)
-                time.sleep(300)
+                if "No space left on device" in str(e):
+                    print("Error in saving model", e)
+                    time.sleep(300)
+                else:
+                    raise e
         if self.is_world_process_zero():
             saved_dir = Path(output_dir or self.args.output_dir)
             if saved_dir.name.startswith("checkpoint-"):

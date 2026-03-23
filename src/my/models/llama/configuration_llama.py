@@ -22,7 +22,7 @@ from transformers.configuration_utils import PreTrainedConfig
 from transformers.modeling_rope_utils import RopeParameters
 
 
-class LlamaConfig(PreTrainedConfig):
+class MyLlamaConfig(PreTrainedConfig):
     r"""
     This is the configuration class to store the configuration of a [`LlamaModel`]. It is used to instantiate an LLaMA
     model according to the specified arguments, defining the model architecture. Instantiating a configuration with the
@@ -90,6 +90,10 @@ class LlamaConfig(PreTrainedConfig):
             Whether to use a bias in up_proj, down_proj and gate_proj layers in the MLP layers.
         head_dim (`int`, *optional*):
             The attention head dimension. If None, it will default to hidden_size // num_attention_heads
+        embedding_low_dim (`int`, *optional*, defaults to `None`):
+            When `use_embedding_linear_projection` is True, dimension of the low-dimensional embedding table.
+        use_embedding_linear_projection (`bool`, *optional*, defaults to `False`):
+            If True, use composite embeddings: linear(low_dim_embed(ids)) + high_dim_embed(ids) with high_dim frozen.
 
     ```python
     >>> from transformers import LlamaModel, LlamaConfig
@@ -104,7 +108,7 @@ class LlamaConfig(PreTrainedConfig):
     >>> configuration = model.config
     ```"""
 
-    model_type = "llama"
+    model_type = "my_llama"
     keys_to_ignore_at_inference = ["past_key_values"]
     # Default tensor parallel plan for base model `LlamaModel`
     base_model_tp_plan = {
@@ -145,6 +149,8 @@ class LlamaConfig(PreTrainedConfig):
         attention_dropout: float | None = 0.0,
         mlp_bias: bool | None = False,
         head_dim: int | None = None,
+        embedding_low_dim: int | None = None,
+        use_embedding_linear_projection: bool | None = False,
         **kwargs,
     ):
         self.vocab_size = vocab_size
@@ -169,6 +175,10 @@ class LlamaConfig(PreTrainedConfig):
         self.mlp_bias = mlp_bias
         self.head_dim = head_dim if head_dim is not None else self.hidden_size // self.num_attention_heads
         self.rope_parameters = rope_parameters
+        self.embedding_low_dim = embedding_low_dim
+        self.use_embedding_linear_projection = use_embedding_linear_projection
+        if use_embedding_linear_projection and (embedding_low_dim is None or embedding_low_dim <= 0):
+            raise ValueError("use_embedding_linear_projection requires embedding_low_dim to be set (e.g. 64, 128, 256)")
 
         self.tie_word_embeddings = tie_word_embeddings
         self.pad_token_id = pad_token_id

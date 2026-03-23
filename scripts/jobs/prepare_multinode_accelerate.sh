@@ -26,6 +26,7 @@ MASTER_HOST=$(perl -E "my \$x = '$PMIX_HOSTNAME'; \$x =~ s/-\w+-\d+$/-mpimaster-
 
 MASTER_HOST_FULL="$MASTER_HOST.$MASTER_HOST_PREFIX"
 echo "MASTER_HOST_FULL $MASTER_HOST_FULL"
+echo "MASTER_HOST_PREFIX $MASTER_HOST_PREFIX"
 
 JOBS_TMP_PROC="/workspace-SR004.nfs2/d.tarasov/jobs_tmp_proc/$MASTER_HOST"
 echo "JOBS_TMP_PROC $JOBS_TMP_PROC"
@@ -37,6 +38,7 @@ export MASTER_ADDR=$MASTER_HOST_FULL
 export MASTER_PORT=12345
 export WORLD_SIZE=${OMPI_COMM_WORLD_SIZE:-1}
 export RANK=${OMPI_COMM_WORLD_RANK:-0}
+export MASTER_HOST_PREFIX=$MASTER_HOST_PREFIX
 
 NUM_GPUS=$(nvidia-smi -L | nvidia-smi -L | grep -c "GPU")
 
@@ -57,7 +59,13 @@ fi
 
 echo "ARGS: $@"
 
-${ENV_PREFIX}/python ${ENV_PREFIX}/accelerate launch \
+# Disable trace and errexit before launching to avoid spurious errors during cleanup
+# The "set -e" causes NFS "Stale file handle" errors during shell cleanup to fail the job
+# even though training completed successfully
+set +x
+set +e
+
+exec ${ENV_PREFIX}/python ${ENV_PREFIX}/accelerate launch \
     --config_file $ACCELERATE_CONFIG_FILE \
     --machine_rank ${RANK:-0} \
     --num_processes $((${NUM_GPUS:-1} * ${WORLD_SIZE:-1})) \
