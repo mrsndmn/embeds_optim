@@ -37,10 +37,6 @@ PYTHONPATH=./src python scripts/results.py [--tablefmt simple|latex] [--experime
 
 # Save baseline models as artifacts (run once when adding new baselines)
 python scripts/run_once/save_baseline_models.py
-
-# Agentic research loop
-PYTHONPATH=./src python -m scripts.research_loop [OPTIONS]
-
 # Retrieve job logs
 mls job logs <job_id>
 
@@ -65,24 +61,6 @@ where `high_dim_embed` is frozen (pretrained weights) and `low_dim_embed` + `lin
 `src/my/trainer/arguments.py` defines six `optimized_params` modes. `src/my/trainer/build_model_tokenizer.py` implements the freezing logic. The modes are: `full`, `lora`, `embeddings`, `lm_head`, `embeddings_lm_head`, `embeddings_linear_projection`.
 
 The `embeddings_linear_projection` mode is the active research focus: it freezes `embed_tokens.high_dim_embed` while training `embed_tokens.low_dim_embed` and `embed_tokens.linear`.
-
-### Agentic Research Loop (`scripts/research_loop/`)
-
-A 9-stage autonomous pipeline that uses the Claude agent SDK to iterate on experiments:
-
-1. **Hypothesis** → **Planning** → **Coding** → **Testing** → **Review** → **Training** → **Evaluation** → **Results** → **Analysis**
-
-`pipeline.py` orchestrates stages. Each stage in `stages/` can invoke `agent.py` (a Claude SDK wrapper with Langfuse tracing) for debugging when failures occur. The agent has bash execution and file I/O tools.
-
-Entry point: `scripts/research_loop/__main__.py`
-
-**Running under a supervisor for `/restart`:** The bot supports a `/restart` command that exits with code 77 so a supervisor can restart it. Run under the provided wrapper:
-
-```bash
-./scripts/research_loop/run_supervised.sh --experiment_slug MY_EXP
-```
-
-Alternatively use systemd (`Restart=on-failure` or restart on exit code 77) or supervisord with `autorestart=true`.
 
 ### Experiment Tracking
 
